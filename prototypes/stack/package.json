@@ -1,0 +1,9 @@
+{
+  "name": "altitude-stack-prototype",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}

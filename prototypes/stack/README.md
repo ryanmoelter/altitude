@@ -22,6 +22,8 @@ The page loads three.js r128 and d3 7.8.5 from cdnjs.
 
 ## Checks
 
+Real-browser checks use Playwright. Set it up once per checkout with `npm ci && npx playwright install chromium`; the browser lands in `~/Library/Caches/ms-playwright` and is shared by every checkout.
+
 - `node check.js altitude-stack.html` checks the inlined data and the layout rules.
 - `CV_ROUNDS=check-view-r7.js node check-view.js altitude-stack.html <d3.min.js> <three.min.js>` renders every view headlessly in Node against local copies of the two libraries.
 - The later rounds' checks (`check-view-r8.js` to `check-view-r9b.js`, `shots9b.js`, and `labels9c.js`, the real-input Playwright test for pan and zoom over labels) name classes of the private project they were written against, so they are not in this repository. Rewrite them against the new target.
