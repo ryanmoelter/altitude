@@ -61,7 +61,17 @@ jobs:
       - name: Install the Android platform Magellan X compiles against
         run: |
           compile_sdk=$(sed -n 's/^compileSdk = "\(.*\)"/\1/p' magellanx/gradle/libs.versions.toml)
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$compile_sdk" > /dev/null
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # Newer platforms carry a minor version (android-37.0), so take the newest listed match.
+          package=$("$sdkmanager" --list 2>/dev/null | awk '{print $1}' \
+            | grep -E "^platforms;android-${compile_sdk}(\.[0-9]+)?$" | sort -uV | tail -1 || true)
+          if [[ -z "$package" ]]; then
+            echo "::warning::No platform for compileSdk $compile_sdk in sdkmanager's list; leaving it to AGP"
+            exit 0
+          fi
+          echo "Installing $package"
+          yes | "$sdkmanager" "$package" > /dev/null || true
+          "$sdkmanager" --list_installed | grep -F "$package"
       - name: Build the extractor
         working-directory: altitude
         run: ./gradlew :extractor:installDist --console=plain
