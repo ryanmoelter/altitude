@@ -1,4 +1,4 @@
-# Layer hints: votes that place a class or member in a layer. The format is in `altitude/docs/export.md`.
+# Layer hints: votes that place a class or member in a layer. The format is in `docs/export.md`.
 layers: [external, data, presentation, ui]
 
 hints:

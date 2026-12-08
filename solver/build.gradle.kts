@@ -7,7 +7,7 @@ kotlin {
     jvmToolchain(21)
 }
 
-// The model files of `altitude/models` ship inside the jar, with an index a class loader can read.
+// The model files of `models/` ship inside the jar, with an index a class loader can read.
 val bundleModels = tasks.register<Sync>("bundleModels") {
     val models = rootProject.layout.projectDirectory.dir("models")
     val out = layout.buildDirectory.dir("generated/models")

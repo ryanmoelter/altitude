@@ -1,8 +1,43 @@
 # Altitude
 
-Altitude is a deterministic Kotlin analyzer that emits data-flow facts for architecture visualization.
-It is exploratory and tracked as PLUME-205.
-Build it with `./gradlew build`.
+A code visualization tool for high-level reviews. Altitude reads a Kotlin project, works out how values flow through it, and exports that as data a viewer can draw: the whole house blueprint instead of each brick.
+
+It is deterministic. No AI model is anywhere in the pipeline, so the same code always gives the same output, and the output can be used to check what an agent claims about a change.
+
+Altitude is early and exploratory. Today it is a Kotlin analyzer built on the Kotlin Analysis API, a solver, a JSON export and a prototype web viewer. It started inside [Plume](https://github.com/ryanmoelter/plume) and moved here on its own.
+
+## Building
+
+Altitude needs JDK 21. Gradle runs through the wrapper.
+
+```
+./gradlew build
+```
+
+The extractor depends on Kotlin Analysis API and IntelliJ Platform artifacts that are published only to JetBrains' repositories (`packages.jetbrains.team` and `www.jetbrains.com/intellij-repository`), so a build needs to reach those hosts as well as Maven Central and the Gradle Plugin Portal.
+
+The modules:
+
+- `manifest/`: the compilation manifest schema.
+- `solver/`: the fact store, the solver, the library models and the export.
+- `extractor/`: the Analysis API session that writes facts, and the `extractor` command.
+- `gradle/altitude.init.gradle`: the init script that exports a manifest from a target build.
+- `models/`: what library calls do with their arguments, as YAML.
+- `prototypes/stack/`: the stacked-layers viewer prototype.
+
+## Trying it on Magellan X
+
+[Magellan X](https://github.com/ryanmoelter/magellanx), an open-source Android navigation library, is the test target for now. CI runs the whole pipeline on it in the `magellanx` job. To do the same locally, with an Android SDK at `ANDROID_HOME`:
+
+```
+git clone https://github.com/ryanmoelter/magellanx ../magellanx
+bin/altitude-manifest ../magellanx out/magellanx
+./gradlew :extractor:installDist
+extractor/build/install/extractor/bin/extractor facts --manifest out/magellanx/manifest.json --out out/magellanx/facts
+extractor/build/install/extractor/bin/extractor export --facts out/magellanx/facts --out out/magellanx/export --target magellanx
+```
+
+`out/` is ignored by git.
 
 ## Compilation manifest
 
@@ -15,7 +50,7 @@ bin/altitude-manifest <target-worktree> <out-dir> [gradle args...]
 The wrapper picks the JDK from the target's `.sdkmanrc`, sets `ANDROID_HOME` for an Android build when it is unset, and runs:
 
 ```
-./gradlew -I <abs>/altitude/gradle/altitude.init.gradle altitudeManifest -Paltitude.out=<out-dir>
+./gradlew -I <altitude>/gradle/altitude.init.gradle altitudeManifest -Paltitude.out=<out-dir>
 ```
 
 It writes `<out-dir>/manifest.json`. The output is byte-identical across runs of the same checkout.
@@ -39,3 +74,11 @@ Build the command with `./gradlew :extractor:installDist`; it lands in `extracto
 ## Export
 
 `extractor export --facts <dir> --out <dir> --target <name> [--golden golden/<target>]` writes `altitude.json`: containers, features, nodes placed in layers with roles and evidence, aggregated edges, cells, bundles, pattern vectors and the golden traces as node and edge references. A large export moves node detail into `altitude-nodes.json`. `altitude-members.json` holds the members inside each node and the edges between them, and `altitude-variables.json` the variables inside each member. `altitude-branches.json` holds branch trees: from every cell, boundary and golden trace end, every path `trace --value` would print to each boundary, cell, composable, entry point or library sink the value reaches, merged into one tree, with the sink terminals in `altitude-branch-sinks.json`. `extractor branches --facts <dir> (--from <value> | --to <value>) [--through-cells] [--clean] [--json]` prints the tree of any value `trace` can name. `docs/export.md` is the reference, and `viewer-smoke/` is a static page that loads it.
+
+## Private targets
+
+This repository is public. Never commit an export, a built `altitude-stack.html`, or goldens of a private project. Keep them outside the checkout or on a private remote.
+
+## License
+
+Altitude is licensed under the [Apache License, Version 2.0](LICENSE).

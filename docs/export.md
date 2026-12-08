@@ -116,7 +116,7 @@ Roles read the flow vote, never the hints, so a hint that matches a role never d
 
 ### Layer hints
 
-The hints live in `altitude/models/layer-hints.yaml`, which ships inside the solver with the library models. Each hint has an `id`, a `match`, a `layer`, a `weight` (default 1), and optionally `pin: true` and `on`.
+The hints live in `models/layer-hints.yaml`, which ships inside the solver with the library models. Each hint has an `id`, a `match`, a `layer`, a `weight` (default 1), and optionally `pin: true` and `on`.
 
 - `match` takes `annotation` (a dotted class), `name` and `package` (globs with `*` and `?`), `supertype` (a dotted glob over every supertype the sources declare, transitively) and `role` (a role name, or `role:kind` for a role whose `kinds` evidence lists that kind). Every field given must match.
 - `on` is `class`, `member` or both. A hint that names only an annotation votes for both by default; every other hint votes for classes. A member's subject has its name, its node's package and its own annotations (a property's getter included), and no supertypes or roles.

@@ -1,4 +1,4 @@
-// Exports Altitude's compilation manifest (schema: altitude/manifest) without touching the build.
+// Exports Altitude's compilation manifest (schema: manifest/) without touching the build.
 //
 //   ./gradlew -I <abs>/altitude.init.gradle altitudeManifest -Paltitude.out=<dir>
 //
