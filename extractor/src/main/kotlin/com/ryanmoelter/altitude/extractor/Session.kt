@@ -39,11 +39,11 @@ class LoadedModule(
 
 class LoadedFile(val source: SourceInput, val psi: KtFile)
 
-/** [binaryRoots] counts distinct classpath entries; the SDKs are among [libraryModules] only. */
-data class SessionShape(val sourceModules: Int, val libraryModules: Int, val binaryRoots: Int) {
+/** [classpathRoots] counts distinct classpath roots; the SDKs are among [libraryModules] only. */
+data class SessionShape(val sourceModules: Int, val libraryModules: Int, val classpathRoots: Int) {
   override fun toString() =
     "session: $sourceModules source modules, $libraryModules library modules, " +
-      "$binaryRoots binary roots"
+      "$classpathRoots classpath roots"
 }
 
 /** A standalone Analysis API session holding every module of an [AnalysisInput]. */
@@ -86,7 +86,7 @@ private constructor(
           SessionShape(
             sourceModules = built.values.sumOf { it.size },
             libraryModules = libraries.count,
-            binaryRoots = classpaths.values.flatten().map { it.path }.distinct().size,
+            classpathRoots = classpaths.values.flatten().map { it.path }.distinct().size,
           )
         return AltitudeSession(
           disposable,
@@ -217,7 +217,7 @@ private class LibraryModules(private val container: KaModuleContainerBuilder) {
     roots.getOrPut(root) {
       container.buildKtLibraryModule {
         platform = root.platform
-        libraryName = root.path.fileName.toString()
+        libraryName = root.path.toString()
         addBinaryRoot(root.path)
       }
     }
@@ -226,7 +226,7 @@ private class LibraryModules(private val container: KaModuleContainerBuilder) {
 internal data class LibraryRoot(val platform: TargetPlatform, val path: Path)
 
 /**
- * Each module's existing classpath entries in classpath order, as roots that modules of the same
+ * Each module's existing classpath roots in classpath order, as roots that modules of the same
  * target platform share. A library session sees only its own roots and the builtins, so a reference
  * from one jar to another resolves in the session of the source module that depends on both, and the
  * first of those dependencies to hold a class wins.

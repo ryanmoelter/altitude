@@ -10,9 +10,9 @@ extractor trace --facts <dir> --from <selector> --forward [--max-depth N] [--lim
 extractor show  --facts <dir> --file <relpath>
 ```
 
-`facts` and `resolve` build one Analysis API session for the whole manifest: a source module per compilation (per fragment of a multiplatform one) and a library module per distinct classpath entry, which every compilation that names the entry shares. Each prints a `session:` line with the number of source modules, library modules (the JDK and Android SDK included) and distinct classpath entries.
-
 A field that holds its default (`false`, `null`, an empty list) is left out of the line.
+
+`facts` and `resolve` build one Analysis API session for the whole manifest. It holds a source module per compilation, or per fragment of a multiplatform one. It also holds one library module per distinct classpath root, which every compilation that names the root shares. Each command prints a `session:` line with the number of source modules, library modules (the JDK and Android SDK included) and distinct classpath roots.
 
 ## Identifiers
 
