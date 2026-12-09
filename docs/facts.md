@@ -12,6 +12,8 @@ extractor show  --facts <dir> --file <relpath>
 
 A field that holds its default (`false`, `null`, an empty list) is left out of the line.
 
+`facts` and `resolve` build one Analysis API session for the whole manifest. It holds a source module per compilation, or per fragment of a multiplatform one. It also holds one library module per distinct classpath root, which every compilation that names the root shares. Each command prints a `session:` line with the number of source modules, library modules (the JDK and Android SDK included) and distinct classpath roots.
+
 ## Identifiers
 
 A declaration with a qualified name gets the same ID from every file that refers to it.

@@ -39,10 +39,20 @@ class LoadedModule(
 
 class LoadedFile(val source: SourceInput, val psi: KtFile)
 
+/** The SDKs count toward [libraryModules] but not [classpathRoots]. */
+data class SessionShape(val sourceModules: Int, val libraryModules: Int, val classpathRoots: Int) {
+  override fun toString() =
+    "session: $sourceModules source modules, $libraryModules library modules, " +
+      "$classpathRoots classpath roots"
+}
+
 /** A standalone Analysis API session holding every module of an [AnalysisInput]. */
 class AltitudeSession
-private constructor(private val disposable: Disposable, val modules: List<LoadedModule>) :
-  AutoCloseable {
+private constructor(
+  private val disposable: Disposable,
+  val modules: List<LoadedModule>,
+  val shape: SessionShape,
+) : AutoCloseable {
 
   override fun close() = Disposer.dispose(disposable)
 
@@ -52,6 +62,8 @@ private constructor(private val disposable: Disposable, val modules: List<Loaded
       try {
         val ordered = dependenciesFirst(input.modules)
         val built = LinkedHashMap<String, List<KaSourceModule>>()
+        val classpaths = classpathRoots(ordered)
+        lateinit var libraries: LibraryModules
         val session =
           buildStandaloneAnalysisAPISession(disposable) {
             pluginConfiguration(ordered, disposable)?.let { configuration ->
@@ -62,13 +74,25 @@ private constructor(private val disposable: Disposable, val modules: List<Loaded
             }
             buildKtModuleProvider {
               platform = JvmPlatforms.defaultJvmPlatform
-              val libraries = LibraryModules(this)
+              libraries = LibraryModules(this)
               for (module in ordered) {
-                built[module.name] = sourceModules(module, libraries, built).map(::addModule)
+                built[module.name] =
+                  sourceModules(module, libraries, classpaths.getValue(module.name), built)
+                    .map(::addModule)
               }
             }
           }
-        return AltitudeSession(disposable, ordered.map { load(it, built.getValue(it.name), session) })
+        val shape =
+          SessionShape(
+            sourceModules = built.values.sumOf { it.size },
+            libraryModules = libraries.count,
+            classpathRoots = classpaths.values.flatten().map { it.path }.distinct().size,
+          )
+        return AltitudeSession(
+          disposable,
+          ordered.map { load(it, built.getValue(it.name), session) },
+          shape,
+        )
       } catch (e: Throwable) {
         Disposer.dispose(disposable)
         throw e
@@ -78,6 +102,7 @@ private constructor(private val disposable: Disposable, val modules: List<Loaded
     private fun KaModuleContainerBuilder.sourceModules(
       input: ModuleInput,
       libraries: LibraryModules,
+      classpath: List<LibraryRoot>,
       built: Map<String, List<KaSourceModule>>,
     ): List<KaSourceModule> {
       val targetPlatform = input.targetPlatform()
@@ -108,7 +133,7 @@ private constructor(private val disposable: Disposable, val modules: List<Loaded
           for (dependency in input.moduleDependencies) {
             built.getValue(dependency).forEach(::addRegularDependency)
           }
-          libraries.classpath(input, targetPlatform)?.let(::addRegularDependency)
+          classpath.forEach { addRegularDependency(libraries.classpath(it)) }
         }
       }
       return byFragment.values.toList()
@@ -158,10 +183,13 @@ private constructor(private val disposable: Disposable, val modules: List<Loaded
   }
 }
 
-/** Builds each distinct SDK and classpath once, so modules that share one share its module. */
+/** Builds each distinct SDK and classpath root once, so modules that share one share its module. */
 private class LibraryModules(private val container: KaModuleContainerBuilder) {
   private val sdks = HashMap<Any, KaLibraryModule>()
-  private val classpaths = HashMap<Any, KaLibraryModule>()
+  private val roots = HashMap<LibraryRoot, KaLibraryModule>()
+
+  val count: Int
+    get() = sdks.size + roots.size
 
   fun sdk(input: ModuleInput, targetPlatform: TargetPlatform): KaLibraryModule =
     when (input.platform) {
@@ -185,18 +213,32 @@ private class LibraryModules(private val container: KaModuleContainerBuilder) {
         }
     }
 
-  fun classpath(input: ModuleInput, targetPlatform: TargetPlatform): KaLibraryModule? {
-    val roots = input.classpath.filter { it.exists() }
-    if (roots.isEmpty()) return null
-    return classpaths.getOrPut(targetPlatform to roots) {
+  fun classpath(root: LibraryRoot): KaLibraryModule =
+    roots.getOrPut(root) {
       container.buildKtLibraryModule {
-        platform = targetPlatform
-        libraryName = "classpath-of-${input.name}"
-        addBinaryRoots(roots)
+        platform = root.platform
+        libraryName = root.path.toString()
+        addBinaryRoot(root.path)
       }
     }
-  }
 }
+
+internal data class LibraryRoot(val platform: TargetPlatform, val path: Path)
+
+/**
+ * Each module's existing classpath roots in classpath order, as roots that every JVM and Android
+ * module shares. A library session sees only its own roots and the builtins, so a reference from
+ * one jar to another resolves in the session of the source module that depends on both, and the
+ * first of those dependencies to hold a class wins.
+ */
+internal fun classpathRoots(
+  modules: List<ModuleInput>,
+  exists: (Path) -> Boolean = { it.exists() },
+): Map<String, List<LibraryRoot>> =
+  modules.associate { module ->
+    val platform = module.targetPlatform()
+    module.name to module.classpath.filter(exists).distinct().map { LibraryRoot(platform, it) }
+  }
 
 private fun ModuleInput.targetPlatform(): TargetPlatform =
   JvmPlatforms.jvmPlatformByTargetVersion(
