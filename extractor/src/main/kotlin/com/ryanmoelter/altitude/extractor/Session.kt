@@ -226,9 +226,9 @@ private class LibraryModules(private val container: KaModuleContainerBuilder) {
 internal data class LibraryRoot(val platform: TargetPlatform, val path: Path)
 
 /**
- * Each module's existing classpath roots in classpath order, as roots that modules of the same
- * target platform share. A library session sees only its own roots and the builtins, so a reference
- * from one jar to another resolves in the session of the source module that depends on both, and the
+ * Each module's existing classpath roots in classpath order, as roots that every JVM and Android
+ * module shares. A library session sees only its own roots and the builtins, so a reference from
+ * one jar to another resolves in the session of the source module that depends on both, and the
  * first of those dependencies to hold a class wins.
  */
 internal fun classpathRoots(
@@ -240,7 +240,7 @@ internal fun classpathRoots(
     module.name to module.classpath.filter(exists).distinct().map { LibraryRoot(platform, it) }
   }
 
-internal fun ModuleInput.targetPlatform(): TargetPlatform =
+private fun ModuleInput.targetPlatform(): TargetPlatform =
   JvmPlatforms.jvmPlatformByTargetVersion(
     jvmTarget?.let(JvmTarget::fromString) ?: JvmTarget.DEFAULT
   )
