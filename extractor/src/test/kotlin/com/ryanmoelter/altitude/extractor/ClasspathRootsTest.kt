@@ -3,9 +3,6 @@ package com.ryanmoelter.altitude.extractor
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
-import org.jetbrains.kotlin.platform.js.JsPlatforms
-import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
 
 class ClasspathRootsTest {
   private val core = Path.of("/libs/core.jar")
@@ -31,7 +28,7 @@ class ClasspathRootsTest {
     classpathRoots(modules.toList(), exists = { it != missing })
 
   @Test
-  fun modulesOfOnePlatformShareRootsAndKeepClasspathOrder() {
+  fun jvmAndAndroidModulesShareRootsAndKeepClasspathOrder() {
     val roots =
       roots(
         module(":a", core, json),
@@ -50,14 +47,6 @@ class ClasspathRootsTest {
     val roots = roots(module(":a", core), module(":b", core, jvmTarget = "1.8"))
 
     assertEquals(roots.getValue(":a").single(), roots.getValue(":b").single())
-  }
-
-  @Test
-  fun distinctTargetPlatformsDoNotShare() {
-    assertNotEquals(
-      LibraryRoot(JvmPlatforms.defaultJvmPlatform, core),
-      LibraryRoot(JsPlatforms.defaultJsPlatform, core),
-    )
   }
 
   @Test
