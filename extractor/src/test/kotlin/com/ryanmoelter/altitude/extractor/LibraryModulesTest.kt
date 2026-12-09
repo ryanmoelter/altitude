@@ -96,13 +96,14 @@ class LibraryModulesTest {
         listOf(
           module(":a", source("A.kt", "fun a() = lib.Shared()"), shared),
           module(":b", source("B.kt", "fun b() = lib.Shared()"), shared, other),
+          module(":c", source("C.kt", "fun c() = lib.Other()"), other),
         )
       )
 
     val shape = AltitudeSession.open(input).use { it.shape }
 
     // The JDK is the third library module.
-    assertEquals(SessionShape(sourceModules = 2, libraryModules = 3, classpathRoots = 2), shape)
+    assertEquals(SessionShape(sourceModules = 3, libraryModules = 3, classpathRoots = 2), shape)
   }
 
   private fun sites(module: ModuleInput) =
@@ -137,7 +138,8 @@ class LibraryModulesTest {
       files.mapTo(this) { it.toString() }
     }
     val errors = ByteArrayOutputStream()
-    val compiler = ToolProvider.getSystemJavaCompiler()
+    val compiler =
+      assertNotNull(ToolProvider.getSystemJavaCompiler(), "the tests need a JDK with javac")
     assertEquals(0, compiler.run(null, null, errors, *arguments.toTypedArray()), errors.toString())
     val jar = temp.resolve("$name.jar")
     JarOutputStream(jar.outputStream()).use { out ->

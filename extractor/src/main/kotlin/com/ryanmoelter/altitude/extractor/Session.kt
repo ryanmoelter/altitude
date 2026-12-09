@@ -39,7 +39,7 @@ class LoadedModule(
 
 class LoadedFile(val source: SourceInput, val psi: KtFile)
 
-/** [classpathRoots] counts distinct classpath roots; the SDKs are among [libraryModules] only. */
+/** The SDKs count toward [libraryModules] but not [classpathRoots]. */
 data class SessionShape(val sourceModules: Int, val libraryModules: Int, val classpathRoots: Int) {
   override fun toString() =
     "session: $sourceModules source modules, $libraryModules library modules, " +
