@@ -58,7 +58,11 @@ fun main(args: Array<String>) {
     when (command) {
       "resolve" -> {
         val input = analysisInput(required("--manifest"), flags)
-        val report = AltitudeSession.open(input).use { ResolveReport(collectCallSites(it)) }
+        val report =
+          AltitudeSession.open(input).use {
+            println(it.shape)
+            ResolveReport(collectCallSites(it))
+          }
         report.write(Path.of(required("--out")))
         println("call-like, hand-written: ${report.callLikeResolved().percent()}% resolved")
       }
@@ -68,7 +72,10 @@ fun main(args: Array<String>) {
         val out = Path.of(required("--out"))
         val facts =
           AltitudeSession.open(input)
-            .use(::extractFacts)
+            .use {
+              println(it.shape)
+              extractFacts(it)
+            }
             .copy(sqlStatements = manifest.sqlStatements(), pluginOptions = manifest.pluginOptions())
         val meta =
           MetaFact(
