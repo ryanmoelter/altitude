@@ -10,7 +10,7 @@
 // :compileKotlin` replaces the rule with an explicit list of compile tasks.
 //
 // The task prints how many compilations it selected, how the Android modules matched, and warns
-// when no Android module matches the variant exactly.
+// when more Android modules have no match than were selected.
 //
 // The task depends on what the selected compile tasks depend on (source generators, jars of other
 // projects), never on the compile tasks themselves. A project-to-project classpath entry still
@@ -70,8 +70,8 @@ class AltitudeManifestTask extends DefaultTask {
       none.take(cap).each { logger.warn("  ${it.projectPath}: ${it.names.join(', ') ?: '(no compilations)'}") }
       if (none.size() > cap) logger.warn("  ... and ${none.size() - cap} more")
     }
-    if (count('exact') == 0) {
-      logger.warn("Altitude: no Android module has a compilation named '${variant}'. " +
+    if (none.size() > count('exact') + count('buildType')) {
+      logger.warn("Altitude: most Android modules have no compilation for '${variant}'. " +
         "Pass -Paltitude.androidVariant=<name>. Most common compilation names: " +
         "${AltitudeConfigure.commonNames(androidMatches).join(', ')}")
     }
