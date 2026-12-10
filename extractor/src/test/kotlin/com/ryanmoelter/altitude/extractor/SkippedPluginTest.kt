@@ -1,13 +1,25 @@
 package com.ryanmoelter.altitude.extractor
 
+import com.ryanmoelter.altitude.facts.FactStore
+import com.ryanmoelter.altitude.facts.Facts
+import com.ryanmoelter.altitude.facts.MetaFact
 import java.nio.file.Path
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.outputStream
+import kotlin.io.path.readText
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
@@ -16,10 +28,15 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 
 /**
  * A plugin jar that fails to load or to register is reported once and left out. Its compilations
- * resolve without it, and Parcelize, which loads, still generates `Point.writeToParcel`.
+ * resolve without it, and Parcelize, which loads, still generates `Point.writeToParcel`. A VM error
+ * while a plugin loads stops the run instead.
  */
 class SkippedPluginTest {
   private val dir = createTempDirectory("altitude-plugins")
+
+  @OptIn(ExperimentalPathApi::class)
+  @AfterTest
+  fun deleteDir() = dir.deleteRecursively()
 
   @Test
   fun aPluginThatFailsToLoadIsSkipped() {
@@ -42,7 +59,42 @@ class SkippedPluginTest {
         "java.lang.NoClassDefFoundError: relocated/PsiElement",
       skipped.toString(),
     )
-    assertEquals("failing-registrar.jar", skipped.toFact().jar)
+  }
+
+  @Test
+  fun aVmErrorWhileAPluginLoadsStopsTheRun() {
+    val jar = pluginJar("overflowing-registrar.jar", OverflowingRegistrar::class.java.name)
+    val module = Fixture.module("serialization").copy(compilerPluginClasspath = listOf(jar))
+    assertFailsWith<PluginVmError> { AltitudeSession.open(AnalysisInput(listOf(module))) }
+  }
+
+  @Test
+  fun aMissingMessageIsLeftOut() {
+    assertEquals(
+      "compiler plugin skipped: x.jar on 1 compilations: java.lang.IllegalStateException",
+      SkippedPlugin(Path.of("/a/x.jar"), 1, IllegalStateException()).toString(),
+    )
+  }
+
+  @Test
+  fun metaRecordsTheJarCountAndErrorClassOnly() {
+    val skipped = skippedWith(pluginJar("failing-registrar.jar", FailingRegistrar::class.java.name))
+    assertEquals(
+      """[{"jar":"failing-registrar.jar","compilations":2,""" +
+        """"errorClass":"java.lang.NoClassDefFoundError"}]""",
+      writtenMeta(listOf(skipped))["skippedCompilerPlugins"].toString(),
+    )
+  }
+
+  @Test
+  fun metaHasNoSkippedKeyWhenEveryPluginLoads() {
+    assertFalse("skippedCompilerPlugins" in writtenMeta(emptyList()))
+  }
+
+  private fun writtenMeta(skipped: List<SkippedPlugin>): JsonObject {
+    val out = dir.resolve("facts")
+    FactStore.write(out, Facts(), MetaFact(skippedCompilerPlugins = skipped.toMeta()))
+    return Json.parseToJsonElement(out.resolve("meta.json").readText()).jsonObject
   }
 
   private fun skippedWith(jar: Path): SkippedPlugin {
@@ -79,7 +131,7 @@ class SkippedPluginTest {
   }
 }
 
-/** Fails the way a plugin built for the relocated compiler does when its FIR extensions configure. */
+/** Fails like a plugin built for the relocated compiler, while configuring its FIR extensions. */
 @OptIn(ExperimentalCompilerApi::class)
 class FailingRegistrar : CompilerPluginRegistrar() {
   override val pluginId = "fixture.failing"
@@ -94,4 +146,16 @@ class FailingRegistrar : CompilerPluginRegistrar() {
       }
     )
   }
+}
+
+@OptIn(ExperimentalCompilerApi::class)
+class OverflowingRegistrar : CompilerPluginRegistrar() {
+  init {
+    throw StackOverflowError()
+  }
+
+  override val pluginId = "fixture.overflowing"
+  override val supportsK2 = true
+
+  override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) = Unit
 }

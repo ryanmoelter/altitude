@@ -244,12 +244,12 @@ data class MetaFact(
   val filesWithSyntaxErrors: Int = 0,
   val duplicateDeclIds: Int = 0,
   val rows: Map<String, Int> = emptyMap(),
-  /** Null when every plugin loaded, so meta.json leaves the key out. */
   val skippedCompilerPlugins: List<SkippedPluginFact>? = null,
 )
 
 /** A compiler plugin jar, by file name, that the extractor ran without. */
-@Serializable data class SkippedPluginFact(val jar: String, val compilations: Int, val error: String)
+@Serializable
+data class SkippedPluginFact(val jar: String, val compilations: Int, val errorClass: String)
 
 /** What the extractor writes. Row order carries no meaning; [FactStore] sorts on write. */
 data class Facts(

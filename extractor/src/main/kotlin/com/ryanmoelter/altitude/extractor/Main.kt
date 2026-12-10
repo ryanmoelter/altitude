@@ -89,7 +89,7 @@ fun main(args: Array<String>) {
             loadedKotlinFiles = facts.files.size,
             filesWithSyntaxErrors = facts.files.count { it.syntaxErrors > 0 },
             duplicateDeclIds = facts.decls.groupingBy { it.sym }.eachCount().count { it.value > 1 },
-            skippedCompilerPlugins = skippedPlugins.map { it.toFact() }.ifEmpty { null },
+            skippedCompilerPlugins = skippedPlugins.toMeta(),
           )
         FactStore.write(out, facts, meta)
         // Solving what was read back keeps `facts` and a later `solve` byte-identical.

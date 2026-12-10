@@ -277,18 +277,18 @@ private fun ModuleInput.languageVersionSettings(): LanguageVersionSettings {
 
 /** A compiler plugin jar the session runs without, because it failed to load or register. */
 data class SkippedPlugin(val jar: Path, val compilations: Int, val error: Throwable) {
-  fun toFact() =
-    SkippedPluginFact(
-      jar.fileName.toString(),
-      compilations,
-      "${error.javaClass.name}: ${error.message?.lines()?.first()}",
-    )
+  /** Leaves out the message, which may name a path on this machine. */
+  fun toFact() = SkippedPluginFact(jar.fileName.toString(), compilations, error.javaClass.name)
 
-  override fun toString() =
-    toFact().let {
-      "compiler plugin skipped: ${it.jar} on ${it.compilations} compilations: ${it.error}"
-    }
+  override fun toString(): String {
+    val message = error.message?.lines()?.first()?.let { ": $it" }.orEmpty()
+    return "compiler plugin skipped: ${jar.fileName} on $compilations compilations: " +
+      "${error.javaClass.name}$message"
+  }
 }
+
+/** Null when nothing was skipped, so meta.json leaves the key out. */
+fun List<SkippedPlugin>.toMeta(): List<SkippedPluginFact>? = map { it.toFact() }.ifEmpty { null }
 
 private class Plugins(val configuration: CompilerConfiguration?, val skipped: List<SkippedPlugin>)
 
@@ -329,6 +329,8 @@ private fun pluginFailure(jar: Path, options: List<String>, parent: Disposable):
     null
   } catch (e: VirtualMachineError) {
     throw e
+  } catch (e: PluginVmError) {
+    throw e
   } catch (e: Throwable) {
     e
   } finally {
@@ -353,11 +355,27 @@ private fun loadPlugins(
         this,
         disposable,
       )
-    if (exit != ExitCode.OK) throw PluginLoadException("$exit ${errors.messages.joinToString("; ")}")
+    if (exit == ExitCode.OK) return@apply
+    val summary = "$exit ${errors.messages.joinToString("; ") { it.lines().first() }}"
+    if (errors.messages.any(VM_ERROR::containsMatchIn)) throw PluginVmError(summary)
+    throw PluginLoadException(summary)
   }
 }
 
+/**
+ * `loadPluginsSafe` catches every throwable and passes on only its rendered stack trace, so a VM
+ * error shows as its class name on the first line or after `Caused by: `.
+ */
+private val VM_ERROR =
+  Regex(
+    """(?m)^(Caused by: )?java\.lang\.""" +
+      """(OutOfMemoryError|StackOverflowError|InternalError|UnknownError)\b"""
+  )
+
 class PluginLoadException(message: String) : Exception(message)
+
+/** A VM error while a plugin loads, which must stop the run rather than skip the plugin. */
+class PluginVmError(message: String) : Error(message)
 
 private class ErrorCollector : MessageCollector {
   val messages = mutableListOf<String>()
@@ -371,7 +389,7 @@ private class ErrorCollector : MessageCollector {
     message: String,
     location: CompilerMessageSourceLocation?,
   ) {
-    if (severity.isError) messages += message.lines().first()
+    if (severity.isError) messages += message
   }
 }
 
