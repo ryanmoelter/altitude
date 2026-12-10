@@ -1,8 +1,8 @@
 package com.ryanmoelter.altitude.extractor
 
 import com.intellij.openapi.Disposable
-import com.ryanmoelter.altitude.facts.SkippedPluginFact
 import com.intellij.openapi.util.Disposer
+import com.ryanmoelter.altitude.facts.SkippedPluginFact
 import java.io.File
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -389,7 +389,8 @@ private val RELOCATED_PLUGINS =
  */
 private fun bundledPlugin(jar: Path): Path? {
   val name = jar.fileName.toString()
-  val (pattern, replacement) = RELOCATED_PLUGINS.firstOrNull { it.first.matches(name) } ?: return null
+  val (pattern, replacement) =
+    RELOCATED_PLUGINS.firstOrNull { it.first.matches(name) } ?: return null
   val bundled = Regex(Regex.escape(pattern.replace(name, replacement)) + """-\d.*\.jar""")
   return System.getProperty("java.class.path")
     .split(File.pathSeparator)

@@ -68,7 +68,7 @@ dependencies {
     implementation(libs.kotlin.analysis.api.standalone) { isTransitive = false }
     implementation(libs.kotlin.low.level.api.fir) { isTransitive = false }
     implementation(libs.kotlin.symbol.light.classes) { isTransitive = false }
-    // Stand in for the -embeddable plugin jars a target build names; see bundledPlugin.
+    // Stand in for the relocated plugin jars a target build names; see bundledPlugin.
     runtimeOnly(libs.kotlin.compose.compiler.plugin) { isTransitive = false }
     runtimeOnly(libs.kotlin.serialization.compiler.plugin) { isTransitive = false }
     runtimeOnly(libs.kotlin.parcelize.compiler.plugin) { isTransitive = false }
