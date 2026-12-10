@@ -606,10 +606,14 @@ class Exporter(
     return PatternVector(scope, c, label, because)
   }
 
+  private val paramsByOwner: Map<String, List<com.ryanmoelter.altitude.facts.DeclFact>> by lazy {
+    units.decls.values.filter { it.kind == "param" && it.owner != null }.groupBy { it.owner!! }
+  }
+
   /** `(S, E) -> S` where E is a sealed type of the sources: the signature of a reducer. */
   private fun isReducer(decl: com.ryanmoelter.altitude.facts.DeclFact): Boolean {
     if (decl.kind != "fun") return false
-    val params = units.decls.values.filter { it.owner == decl.sym && it.kind == "param" }.sortedBy { it.index }
+    val params = paramsByOwner[decl.sym].orEmpty().sortedBy { it.index }
     if (params.size != 2 || params[0].type == null || params[0].type != decl.type) return false
     val event = typeNode(params[1].type)?.let { units.nodes[it] } ?: return false
     return "sealed" in event.modifiers
