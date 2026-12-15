@@ -67,6 +67,15 @@ It writes `<out-dir>/manifest.json`. The output is byte-identical across runs of
 
 `extractor facts --manifest <manifest.json> --out <dir>` resolves the sources with the Analysis API and writes one sorted JSON Lines file per relation: declarations, calls, arguments and value-flow edges. It then runs the solver, which tracks function values to the calls that invoke them and resolves virtual calls by class hierarchy. `extractor trace` prints a call path between two declarations as text a reader can check against the source, and `trace --value` prints the path a value takes. `docs/facts.md` is the reference for the schema, the identifiers, the approximations and the trace format.
 
+`resolve` and `facts` run the compiler plugins each compilation names, so declarations a plugin generates (a `serializer()`, Parcelize's `writeToParcel`) resolve. `--no-compiler-plugins` turns them off. The extractor leaves out the Compose and scripting plugins, which generate nothing a call resolves to. A build names serialization and Parcelize jars that are built for the relocated `kotlin-compiler-embeddable`. The extractor runs its own unrelocated build of the same plugin instead, at the extractor's Kotlin version, whatever version the build names.
+
+Before the session opens, the extractor loads each plugin on its own and configures its FIR extensions. If a plugin fails there, the extractor skips it and the run goes on:
+
+- The extractor prints one `compiler plugin skipped` line per jar: the jar, how many compilations name it, and the error class and message.
+- `resolve-report.txt` repeats that line, and `meta.json` records the jar, the count and the error class.
+- The compilations that name the plugin are analysed without it.
+- Only a failure to load or register is skipped. A plugin that fails later, during analysis, still stops the run, and so does a VM error such as `OutOfMemoryError` while a plugin loads.
+
 Library behavior comes from the models under `models/`: what `map`, `launch` or `MutableStateFlow.update` do with their arguments. `docs/models.md` is the reference.
 
 Build the command with `./gradlew :extractor:installDist`; it lands in `extractor/build/install/extractor/bin/extractor`.

@@ -17,7 +17,10 @@ private val siteOrder =
  * Summarizes how much of the code resolved. Every path is relative to the repository and the
  * output carries no timestamp, so two runs over the same input write identical files.
  */
-class ResolveReport(sites: List<CallSite>) {
+class ResolveReport(
+  sites: List<CallSite>,
+  private val skippedPlugins: List<SkippedPlugin> = emptyList(),
+) {
   val sites: List<CallSite> = sites.sortedWith(siteOrder)
 
   fun callLikeResolved(module: String? = null, generated: Boolean = false): Ratio =
@@ -36,6 +39,11 @@ class ResolveReport(sites: List<CallSite>) {
         "names, callable references and property delegates."
     )
     appendLine()
+    if (skippedPlugins.isNotEmpty()) {
+      appendLine("== compiler plugins skipped ==")
+      skippedPlugins.forEach { appendLine(it.toString()) }
+      appendLine()
+    }
     appendSummary("overall", null)
     for (module in sites.map { it.module }.distinct().sorted()) appendSummary("module $module", module)
     appendTopUnresolved("hand-written", generated = false)

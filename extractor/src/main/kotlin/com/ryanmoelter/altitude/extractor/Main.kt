@@ -61,7 +61,8 @@ fun main(args: Array<String>) {
         val report =
           AltitudeSession.open(input).use {
             println(it.shape)
-            ResolveReport(collectCallSites(it))
+            it.skippedPlugins.forEach(::println)
+            ResolveReport(collectCallSites(it), it.skippedPlugins)
           }
         report.write(Path.of(required("--out")))
         println("call-like, hand-written: ${report.callLikeResolved().percent()}% resolved")
@@ -70,10 +71,13 @@ fun main(args: Array<String>) {
         val manifest = Manifest.read(Path.of(required("--manifest")))
         val input = manifest.toAnalysisInput(compilerPlugins = "--no-compiler-plugins" !in flags)
         val out = Path.of(required("--out"))
+        lateinit var skippedPlugins: List<SkippedPlugin>
         val facts =
           AltitudeSession.open(input)
             .use {
               println(it.shape)
+              skippedPlugins = it.skippedPlugins
+              skippedPlugins.forEach(::println)
               extractFacts(it)
             }
             .copy(sqlStatements = manifest.sqlStatements(), pluginOptions = manifest.pluginOptions())
@@ -85,6 +89,7 @@ fun main(args: Array<String>) {
             loadedKotlinFiles = facts.files.size,
             filesWithSyntaxErrors = facts.files.count { it.syntaxErrors > 0 },
             duplicateDeclIds = facts.decls.groupingBy { it.sym }.eachCount().count { it.value > 1 },
+            skippedCompilerPlugins = skippedPlugins.toMeta(),
           )
         FactStore.write(out, facts, meta)
         // Solving what was read back keeps `facts` and a later `solve` byte-identical.

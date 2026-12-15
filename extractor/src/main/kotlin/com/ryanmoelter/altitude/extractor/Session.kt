@@ -2,6 +2,7 @@ package com.ryanmoelter.altitude.extractor
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Disposer
+import com.ryanmoelter.altitude.facts.SkippedPluginFact
 import java.io.File
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -18,13 +19,22 @@ import org.jetbrains.kotlin.analysis.project.structure.builder.buildKtSourceModu
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArguments
+import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
+import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSourceLocation
+import org.jetbrains.kotlin.cli.common.messages.MessageCollector
 import org.jetbrains.kotlin.cli.common.setupLanguageVersionSettings
 import org.jetbrains.kotlin.cli.create
 import org.jetbrains.kotlin.cli.jvm.plugins.PluginCliParser
+import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
+import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
+import org.jetbrains.kotlin.config.CommonConfigurationKeys
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.JvmTarget
 import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.config.MessageCollectorAccess
 import org.jetbrains.kotlin.config.languageVersionSettings
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import org.jetbrains.kotlin.platform.TargetPlatform
 import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
 import org.jetbrains.kotlin.psi.KtFile
@@ -52,6 +62,7 @@ private constructor(
   private val disposable: Disposable,
   val modules: List<LoadedModule>,
   val shape: SessionShape,
+  val skippedPlugins: List<SkippedPlugin>,
 ) : AutoCloseable {
 
   override fun close() = Disposer.dispose(disposable)
@@ -64,9 +75,11 @@ private constructor(
         val built = LinkedHashMap<String, List<KaSourceModule>>()
         val classpaths = classpathRoots(ordered)
         lateinit var libraries: LibraryModules
+        lateinit var plugins: Plugins
         val session =
           buildStandaloneAnalysisAPISession(disposable) {
-            pluginConfiguration(ordered, disposable)?.let { configuration ->
+            plugins = plugins(ordered, disposable)
+            plugins.configuration?.let { configuration ->
               registerProjectService(
                 KotlinCompilerPluginsProvider::class.java,
                 KotlinStandaloneFirCompilerPluginsProvider(configuration),
@@ -92,6 +105,7 @@ private constructor(
           disposable,
           ordered.map { load(it, built.getValue(it.name), session) },
           shape,
+          plugins.skipped,
         )
       } catch (e: Throwable) {
         Disposer.dispose(disposable)
@@ -261,45 +275,141 @@ private fun ModuleInput.languageVersionSettings(): LanguageVersionSettings {
     .languageVersionSettings
 }
 
+/** A compiler plugin jar the session runs without, because it failed to load or register. */
+data class SkippedPlugin(val jar: Path, val compilations: Int, val error: Throwable) {
+  /** Leaves out the message, which may name a path on this machine. */
+  fun toFact() = SkippedPluginFact(jar.fileName.toString(), compilations, error.javaClass.name)
+
+  override fun toString(): String {
+    val message = error.message?.lines()?.first()?.let { ": $it" }.orEmpty()
+    return "compiler plugin skipped: ${jar.fileName} on $compilations compilations: " +
+      "${error.javaClass.name}$message"
+  }
+}
+
+/** Null when nothing was skipped, so meta.json leaves the key out. */
+fun List<SkippedPlugin>.toMeta(): List<SkippedPluginFact>? = map { it.toFact() }.ifEmpty { null }
+
+private class Plugins(val configuration: CompilerConfiguration?, val skipped: List<SkippedPlugin>)
+
 /**
  * The session takes one set of compiler plugins for every module, so this is the union of what the
- * modules name. Null when none names any.
+ * modules name, minus the plugins that fail on their own. The configuration is null when none is
+ * left.
  */
-private fun pluginConfiguration(
-  modules: List<ModuleInput>,
-  disposable: Disposable,
-): CompilerConfiguration? {
-  val classpath =
-    modules
-      .flatMap { it.compilerPluginClasspath }
-      .filter { it.exists() }
-      .map { bundledPlugin(it) ?: it }
-      .distinct()
-  if (classpath.isEmpty()) return null
+private fun plugins(modules: List<ModuleInput>, disposable: Disposable): Plugins {
+  val declared = modules.flatMap { it.compilerPluginClasspath }.filter { it.exists() }.distinct()
   val options = modules.flatMap { it.compilerPluginOptions }.distinct()
+  val skipped =
+    declared.mapNotNull { jar ->
+      pluginFailure(bundledPlugin(jar) ?: jar, options, disposable)?.let { error ->
+        SkippedPlugin(jar, modules.count { jar in it.compilerPluginClasspath }, error)
+      }
+    }
+  val usable =
+    (declared - skipped.map { it.jar }.toSet()).map { bundledPlugin(it) ?: it }.distinct()
+  return Plugins(usable.ifEmpty { null }?.let { loadPlugins(it, options, disposable) }, skipped)
+}
+
+/**
+ * Loads [jar] alone and configures its FIR extensions, which the session would otherwise do only
+ * when it first resolves a module.
+ */
+@OptIn(ExperimentalCompilerApi::class)
+private fun pluginFailure(jar: Path, options: List<String>, parent: Disposable): Throwable? {
+  val probe = Disposer.newDisposable("compiler plugin probe")
+  Disposer.register(parent, probe)
+  return try {
+    val configuration = loadPlugins(listOf(jar), options, probe)
+    val storage = CompilerPluginRegistrar.ExtensionStorage()
+    for (registrar in configuration.getList(CompilerPluginRegistrar.COMPILER_PLUGIN_REGISTRARS)) {
+      with(registrar) { storage.registerExtensions(configuration) }
+    }
+    storage[FirExtensionRegistrarAdapter].forEach { (it as FirExtensionRegistrar).configure() }
+    null
+  } catch (e: VirtualMachineError) {
+    throw e
+  } catch (e: PluginVmError) {
+    throw e
+  } catch (e: Throwable) {
+    e
+  } finally {
+    Disposer.dispose(probe)
+  }
+}
+
+@OptIn(MessageCollectorAccess::class)
+private fun loadPlugins(
+  jars: List<Path>,
+  options: List<String>,
+  disposable: Disposable,
+): CompilerConfiguration {
+  val errors = ErrorCollector()
   return CompilerConfiguration.create().apply {
+    put(CommonConfigurationKeys.MESSAGE_COLLECTOR_KEY, errors)
     val exit =
       PluginCliParser.loadPluginsSafe(
-        classpath.map { it.toString() },
+        jars.map { it.toString() },
         options,
         emptyList(),
         this,
         disposable,
       )
-    check(exit == ExitCode.OK) { "Compiler plugins failed to load: $exit" }
+    if (exit == ExitCode.OK) return@apply
+    val summary = "$exit ${errors.messages.joinToString("; ") { it.lines().first() }}"
+    if (errors.messages.any(VM_ERROR::containsMatchIn)) throw PluginVmError(summary)
+    throw PluginLoadException(summary)
   }
 }
 
-private val EMBEDDABLE_PLUGIN = Regex("""(kotlin-.+-compiler-plugin)-embeddable-\d.*\.jar""")
+/**
+ * `loadPluginsSafe` catches every throwable and passes on only its rendered stack trace, so a VM
+ * error shows as its class name on the first line or after `Caused by: `.
+ */
+private val VM_ERROR =
+  Regex(
+    """(?m)^(Caused by: )?java\.lang\.""" +
+      """(OutOfMemoryError|StackOverflowError|InternalError|UnknownError)\b"""
+  )
+
+class PluginLoadException(message: String) : Exception(message)
+
+/** A VM error while a plugin loads, which must stop the run rather than skip the plugin. */
+class PluginVmError(message: String) : Error(message)
+
+private class ErrorCollector : MessageCollector {
+  val messages = mutableListOf<String>()
+
+  override fun clear() = messages.clear()
+
+  override fun hasErrors() = messages.isNotEmpty()
+
+  override fun report(
+    severity: CompilerMessageSeverity,
+    message: String,
+    location: CompilerMessageSourceLocation?,
+  ) {
+    if (severity.isError) messages += message
+  }
+}
+
+/** Each relocated plugin jar a build names, with the artifact of its unrelocated build. */
+private val RELOCATED_PLUGINS =
+  listOf(
+    Regex("""(kotlin-.+-compiler-plugin)-embeddable-\d.*\.jar""") to "$1",
+    Regex("""kotlin-parcelize-compiler-\d.*\.jar""") to "parcelize-compiler-plugin-for-ide",
+  )
 
 /**
- * A build names the `-embeddable` plugin jars, which refer to IntelliJ classes under the package
+ * A build names plugin jars that refer to IntelliJ classes under the package
  * kotlin-compiler-embeddable relocates them to. This session runs the unrelocated compiler, so it
  * swaps in the unrelocated jar of the same plugin from its own classpath.
  */
 private fun bundledPlugin(jar: Path): Path? {
-  val artifact = EMBEDDABLE_PLUGIN.matchEntire(jar.fileName.toString())?.groupValues?.get(1)
-  val bundled = Regex(Regex.escape(artifact ?: return null) + """-\d.*\.jar""")
+  val name = jar.fileName.toString()
+  val (pattern, replacement) =
+    RELOCATED_PLUGINS.firstOrNull { it.first.matches(name) } ?: return null
+  val bundled = Regex(Regex.escape(pattern.replace(name, replacement)) + """-\d.*\.jar""")
   return System.getProperty("java.class.path")
     .split(File.pathSeparator)
     .map(Path::of)

@@ -30,6 +30,12 @@ val fixtureClasspathFiles = configurations.resolvable("fixtureClasspathFiles") {
     }
 }
 
+// A plugin jar built for the relocated compiler, which this session cannot run.
+val relocatedPlugin = configurations.dependencyScope("relocatedPlugin")
+val relocatedPluginFiles = configurations.resolvable("relocatedPluginFiles") {
+    extendsFrom(relocatedPlugin.get())
+}
+
 // kotlin-compiler ships these classes with members stripped that the decompiler classes in
 // kotlin-compiler-common-for-ide call, so the full copies go ahead of it on every classpath.
 val intellijCore = configurations.dependencyScope("intellijCore")
@@ -62,9 +68,10 @@ dependencies {
     implementation(libs.kotlin.analysis.api.standalone) { isTransitive = false }
     implementation(libs.kotlin.low.level.api.fir) { isTransitive = false }
     implementation(libs.kotlin.symbol.light.classes) { isTransitive = false }
-    // Stand in for the -embeddable plugin jars a target build names; see bundledPlugin.
+    // Stand in for the relocated plugin jars a target build names; see bundledPlugin.
     runtimeOnly(libs.kotlin.compose.compiler.plugin) { isTransitive = false }
     runtimeOnly(libs.kotlin.serialization.compiler.plugin) { isTransitive = false }
+    runtimeOnly(libs.kotlin.parcelize.compiler.plugin) { isTransitive = false }
     runtimeOnly(libs.caffeine)
     runtimeOnly(libs.kotlinx.serialization.core)
     runtimeOnly(libs.kotlinx.coroutines.core.intellij)
@@ -75,6 +82,8 @@ dependencies {
     fixtureClasspath(libs.compose.runtime.desktop)
     fixtureClasspath(libs.metro.runtime)
     fixtureClasspath(libs.kotlin.inject.runtime)
+    fixtureClasspath(libs.kotlin.parcelize.runtime)
+    relocatedPlugin(libs.kotlin.parcelize.compiler.relocated) { isTransitive = false }
 
     testImplementation(kotlin("test"))
 }
@@ -83,9 +92,16 @@ tasks.test {
     useJUnitPlatform()
     maxHeapSize = "2g"
     val fixtureJars = fixtureClasspathFiles.get()
+    val relocatedJars = relocatedPluginFiles.get()
     inputs.files(fixtureJars).withNormalizer(ClasspathNormalizer::class)
+    inputs.files(relocatedJars).withNormalizer(ClasspathNormalizer::class)
     jvmArgumentProviders.add(
-        CommandLineArgumentProvider { listOf("-Daltitude.fixtureClasspath=${fixtureJars.asPath}") },
+        CommandLineArgumentProvider {
+            listOf(
+                "-Daltitude.fixtureClasspath=${fixtureJars.asPath}",
+                "-Daltitude.relocatedPlugin=${relocatedJars.singleFile}",
+            )
+        },
     )
 }
 
