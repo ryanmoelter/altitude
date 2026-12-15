@@ -19,7 +19,16 @@ data class ValueState(
   val projected: String? = null,
   val filled: String? = null,
   val held: List<String> = emptyList(),
-)
+) {
+  // A search hashes each state several times, and hashing its lists dominated the search.
+  private val hash = (((location.hashCode() * 31 + calls.hashCode()) * 31 + projected.hashCode()) * 31 + filled.hashCode()) * 31 + held.hashCode()
+
+  override fun hashCode(): Int = hash
+
+  override fun equals(other: Any?): Boolean =
+    this === other ||
+      (other is ValueState && hash == other.hash && location == other.location && calls == other.calls && projected == other.projected && filled == other.filled && held == other.held)
+}
 
 /** The call lists a [ValueState] may hold: [calls] alone when [exact], else any list ending with them. */
 data class KnownCalls(val calls: List<String>, val exact: Boolean) {

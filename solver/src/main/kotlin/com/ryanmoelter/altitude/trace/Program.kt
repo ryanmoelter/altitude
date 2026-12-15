@@ -316,13 +316,16 @@ class Program(val facts: Facts, val derived: Derived) {
     facts.files.filter { it.sourceSet?.contains("test", ignoreCase = true) == true }.mapTo(HashSet()) { it.path }
 
   private val staged = HashMap<String, Boolean>()
+  private val stagedLocations = HashMap<String, Boolean>()
 
   /**
    * Whether the location is in code that production never runs: a test source set, a declaration
    * under a `@Preview` annotation, or a class named as a fake. A path through one is a path the
    * shipped program does not take, so it ranks below any path that stays in production code.
    */
-  fun isStaged(location: String): Boolean {
+  fun isStaged(location: String): Boolean = stagedLocations.getOrPut(location) { isStagedUncached(location) }
+
+  private fun isStagedUncached(location: String): Boolean {
     val id = original(location.removeSuffix(ELEMENT))
     val start = nodes[id]?.enclosingDecl ?: PSEUDO.find(id)?.let { id.removeSuffix(it.value) } ?: id
     return staged.getOrPut(start) {
@@ -915,16 +918,13 @@ data class PathCost(
       length + other.length,
     )
 
-  override fun compareTo(other: PathCost): Int =
-    compareValuesBy(
-      this,
-      other,
-      { it.anyInstanceReads },
-      { it.stagedHops },
-      { it.conflation },
-      { it.derivedHops },
-      { it.length },
-    )
+  override fun compareTo(other: PathCost): Int {
+    if (anyInstanceReads != other.anyInstanceReads) return anyInstanceReads.compareTo(other.anyInstanceReads)
+    if (stagedHops != other.stagedHops) return stagedHops.compareTo(other.stagedHops)
+    if (conflation != other.conflation) return conflation.compareTo(other.conflation)
+    if (derivedHops != other.derivedHops) return derivedHops.compareTo(other.derivedHops)
+    return length.compareTo(other.length)
+  }
 
   fun describe(): String =
     "$anyInstanceReads any-instance reads, $stagedHops hops outside production code, " +
