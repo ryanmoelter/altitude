@@ -14,6 +14,7 @@ import com.ryanmoelter.altitude.trace.Program
 import com.ryanmoelter.altitude.trace.TerminalKey
 import com.ryanmoelter.altitude.trace.Terminals
 import com.ryanmoelter.altitude.trace.valueHopLine
+import kotlinx.serialization.json.JsonPrimitive
 
 const val BRANCHES_FILE = "altitude-branches.json"
 const val BRANCH_SINKS_FILE = "altitude-branch-sinks.json"
@@ -53,17 +54,22 @@ class BranchTables(private val fileIndex: Map<String, Int> = emptyMap()) {
     return hops.keys.flatMapTo(HashSet()) { listOf(ids[it.f], ids[it.t]) }
   }
 
-  private fun hopsWithVars(vars: VariableTable?): List<BranchHopOut> {
-    if (vars == null) return hops.keys.toList()
+  private fun hopsWithVars(vars: VariableTable?): Sequence<BranchHopOut> {
+    if (vars == null) return hops.keys.asSequence()
     val ids = locs.keys.toList()
-    return hops.keys.map { it.copy(fv = vars.of(ids[it.f]), tv = vars.of(ids[it.t])) }
+    return hops.keys.asSequence().map { it.copy(fv = vars.of(ids[it.f]), tv = vars.of(ids[it.t])) }
   }
 
   fun export(target: String, trees: List<BranchTreeOut>, links: List<CellLinkOut>, counts: Map<String, Int>, vars: VariableTable? = null) =
-    BranchesExport(target = target, locs = locs.keys.toList(), strs = strs.keys.toList(), hops = hopsWithVars(vars), trees = trees, links = links, counts = counts)
+    BranchesExport(target = target, locs = locs.keys.toList(), strs = strs.keys.toList(), hops = hopsWithVars(vars).toList(), trees = trees, links = links, counts = counts)
 
-  fun sinks(target: String, trees: List<BranchSinkTreeOut>, counts: Map<String, Int>, vars: VariableTable? = null) =
-    BranchSinksExport(target = target, locs = locs.keys.toList(), strs = strs.keys.toList(), hops = hopsWithVars(vars), trees = trees, counts = counts)
+  /** `locs`, `strs` and `hops` as [JsonParts] arrays. */
+  fun arrays(vars: VariableTable?): Map<String, (Appendable) -> Unit> =
+    mapOf(
+      "locs" to { out -> appendArray(out, locs.keys.asSequence().map(::JsonPrimitive)) },
+      "strs" to { out -> appendArray(out, strs.keys.asSequence().map(::JsonPrimitive)) },
+      "hops" to { out -> appendArray(out, hopsWithVars(vars).map { exportJson.encodeToJsonElement(BranchHopOut.serializer(), it) }) },
+    )
 }
 
 /** One tree as the two files hold it: [sinks] is null when nothing was split out. */
@@ -215,12 +221,17 @@ class BranchContext(
 
   private fun nodeOf(location: String): Int? = units.of(location)?.let(nodeIndex::get)
 
-  /**
-   * The tree against [tables]. With [sinkTables], sink terminals and the segments and points only
-   * they use go to a second record numbered after the first; every point keeps a count of the sink
-   * terminals past it. [withHops] false leaves the hop records of segments that are not clean out.
-   */
-  fun out(root: BranchRoot, tree: BranchTree, clean: Boolean, tables: BranchTables, sinkTables: BranchTables? = null, withHops: Boolean = true): TreeOut {
+  /** A tree's hop records and segments, worked out once however many files it is written to. */
+  class PreparedTree internal constructor(
+    val root: BranchRoot,
+    val tree: BranchTree,
+    internal val records: Array<TraceHopOut?>,
+    internal val mismatchSegments: Map<BranchTree.Terminal, Set<Int>>,
+    /** Each segment, and whether its cost is clean. */
+    internal val drafts: List<Pair<BranchSegmentOut, Boolean>>,
+  )
+
+  fun prepare(root: BranchRoot, tree: BranchTree): PreparedTree {
     val records = arrayOfNulls<TraceHopOut>(tree.nodes.size)
     val segmentOfNode = IntArray(tree.nodes.size) { -1 }
     for ((i, s) in tree.segments.withIndex()) for (n in s.hops) segmentOfNode[n] = i
@@ -254,9 +265,23 @@ class BranchContext(
           if (program.isStaged(edge.to)) approx += "staged"
           for (location in listOf(edge.from, edge.to)) memberOf(location)?.let { if (memberPath.lastOrNull() != it) memberPath += it }
         }
-        val keep = withHops || (cost.anyInstanceReads == 0 && cost.stagedHops == 0)
-        Triple(segment, keep, BranchSegmentOut(segment.a, segment.b, null, segment.hops.size, memberPath, cost.out(), approx.toList()))
+        BranchSegmentOut(segment.a, segment.b, null, segment.hops.size, memberPath, cost.out(), approx.toList()) to (cost.anyInstanceReads == 0 && cost.stagedHops == 0)
       }
+    return PreparedTree(root, tree, records, mismatchSegments, drafts)
+  }
+
+  /**
+   * The tree against [tables]. With [sinkTables], sink terminals and the segments and points only
+   * they use go to a second record numbered after the first; every point keeps a count of the sink
+   * terminals past it. [withHops] false leaves the hop records of segments that are not clean out.
+   */
+  fun out(root: BranchRoot, tree: BranchTree, clean: Boolean, tables: BranchTables, sinkTables: BranchTables? = null, withHops: Boolean = true): TreeOut =
+    out(prepare(root, tree), clean, tables, sinkTables, withHops)
+
+  fun out(prepared: PreparedTree, clean: Boolean, tables: BranchTables, sinkTables: BranchTables? = null, withHops: Boolean = true): TreeOut {
+    val root = prepared.root
+    val tree = prepared.tree
+    val records = prepared.records
     fun isSink(t: BranchTree.Terminal) = sinkTables != null && t.path.key.kind == "sink"
     val mainSegments = BooleanArray(tree.segments.size)
     val mainPoints = BooleanArray(tree.points.size).also { it[0] = true }
@@ -280,7 +305,9 @@ class BranchContext(
     fun tablesFor(main: Boolean) = if (main) tables else sinkTables!!
     val segments =
       segmentOrder.map { i ->
-        val (segment, keep, out) = drafts[i]
+        val segment = tree.segments[i]
+        val (out, cleanCost) = prepared.drafts[i]
+        val keep = withHops || cleanCost
         val withRecords = if (keep) out.copy(hops = segment.hops.map { tablesFor(mainSegments[i]).hop(records[it]!!, memberIndex) }) else out
         withRecords.copy(a = pointAt[segment.a], b = pointAt[segment.b])
       }
@@ -301,7 +328,7 @@ class BranchContext(
             minOf(t.path.equalCost, PATH_COUNT_CAP),
             t.path.clean,
             t.segments.map { segmentAt[it] },
-            mismatchSegments[t].orEmpty().map { segmentAt[it] }.sorted(),
+            prepared.mismatchSegments[t].orEmpty().map { segmentAt[it] }.sorted(),
             t.path.detour,
             t.path.key.at?.let { tablesFor(!isSink(t)).loc(it) },
           )

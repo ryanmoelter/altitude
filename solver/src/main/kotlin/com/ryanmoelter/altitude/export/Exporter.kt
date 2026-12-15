@@ -5,14 +5,16 @@ import com.ryanmoelter.altitude.facts.Facts
 import com.ryanmoelter.altitude.facts.MetaFact
 import com.ryanmoelter.altitude.rules.Rules
 import com.ryanmoelter.altitude.solver.withoutContext
-import com.ryanmoelter.altitude.trace.BranchTree
 import com.ryanmoelter.altitude.trace.Program
 import com.ryanmoelter.altitude.trace.Site
 import com.ryanmoelter.altitude.trace.accessCompat
+import java.io.Closeable
 import java.util.TreeMap
 import java.util.TreeSet
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 val LAYERS = listOf("external", "data", "presentation", "ui")
 const val EVIDENCE_SITES = 3
@@ -793,50 +795,78 @@ class Exporter(
     return BranchContext(program, facts, rules, units, members, composable, cellFacts, memberIndex, nodeIndex, refs) to ids
   }
 
-  private val branchContext by lazy {
-    branchContext(TraceRunner.Refs(edgeAggs.keys.withIndex().associate { it.value to it.index }, memberAggs.keys.withIndex().associate { it.value to it.index })).first
-  }
+  /** The branch files one way: with every hop record, or with hop records only for clean segments. */
+  inner class BranchVariant(val withHops: Boolean) : Closeable {
+    val main = BranchTables(fileIndex)
+    val sinks = BranchTables(fileIndex)
+    val trees = JsonSpool()
+    val sinkTrees = JsonSpool()
+    var sinkTerminals = 0
 
-  /** The branch tree of every precomputed root, with default stops. Runs after [buildAll]. */
-  fun branchTrees(golden: List<GoldenQuery> = emptyList()): List<Pair<BranchRoot, BranchTree>> =
-    branchContext.roots(golden).map { root -> root to branchContext.tree(root, defaultStops(root.direction, throughCells = false)) }
-
-  /** The branches file and its sinks file before variables are numbered. */
-  class BranchFiles(
-    val main: BranchTables,
-    val sinks: BranchTables,
-    val trees: List<BranchTreeOut>,
-    val sinkTrees: List<BranchSinkTreeOut>,
-    val links: List<CellLinkOut>,
-    val counts: Map<String, Int>,
-  ) {
     fun hopLocations(): Set<String> = main.hopLocations() + sinks.hopLocations()
 
-    fun export(target: String, vars: VariableTable?) = main.export(target, trees, links, counts, vars)
-
-    fun sinksExport(target: String, vars: VariableTable?) =
-      sinks.sinks(target, sinkTrees, sortedMapOf("trees" to sinkTrees.size, "terminals" to sinkTrees.sumOf { it.terminals.size }), vars)
+    override fun close() {
+      trees.close()
+      sinkTrees.close()
+    }
   }
 
-  /** [withHops] false keeps hop records only for clean segments, for a file that would otherwise be too large. */
-  fun branchFiles(trees: List<Pair<BranchRoot, BranchTree>>, withHops: Boolean = true): BranchFiles {
+  /** [withHops] is null once its trees alone pass [BRANCHES_MAX_BYTES], since the file then drops hop detail anyway. */
+  inner class BranchFiles(val withHops: BranchVariant?, val withoutHops: BranchVariant, private val links: List<CellLinkOut>, private val counts: Map<String, Int>) : Closeable {
+    fun branches(target: String, variant: BranchVariant, vars: VariableTable): JsonParts {
+      val counts = TreeMap(counts).apply { if (!variant.withHops) this["hopDetailDropped"] = 1 }
+      val skeleton = BranchesExport(target = target, locs = emptyList(), strs = emptyList(), hops = emptyList(), trees = emptyList(), links = links, counts = counts)
+      return JsonParts(exportJson.encodeToJsonElement(skeleton).jsonObject, variant.main.arrays(vars) + ("trees" to variant.trees::appendTo))
+    }
+
+    fun sinks(target: String, variant: BranchVariant, vars: VariableTable): JsonParts {
+      val counts = sortedMapOf("trees" to variant.sinkTrees.size, "terminals" to variant.sinkTerminals)
+      val skeleton = BranchSinksExport(target = target, locs = emptyList(), strs = emptyList(), hops = emptyList(), trees = emptyList(), counts = counts)
+      return JsonParts(exportJson.encodeToJsonElement(skeleton).jsonObject, variant.sinks.arrays(vars) + ("trees" to variant.sinkTrees::appendTo))
+    }
+
+    override fun close() {
+      withHops?.close()
+      withoutHops.close()
+    }
+  }
+
+  /**
+   * The branch tree of every precomputed root, with default stops, written to both variants as it is
+   * built and then dropped. Runs after [buildAll].
+   */
+  fun branchFiles(golden: List<GoldenQuery> = emptyList()): BranchFiles {
+    val context = branchContext(TraceRunner.Refs(edgeAggs.keys.withIndex().associate { it.value to it.index }, memberAggs.keys.withIndex().associate { it.value to it.index })).first
     val counts = TreeMap<String, Int>()
-    val tables = BranchTables(fileIndex)
-    val sinkTables = BranchTables(fileIndex)
+    var withHops: BranchVariant? = BranchVariant(withHops = true)
+    val withoutHops = BranchVariant(withHops = false)
     val writers = TreeMap<Int, MutableList<List<Int>>>()
     val writeAccess = TreeMap<Int, MutableList<List<String>>>()
     val readers = TreeMap<Int, MutableList<List<Int>>>()
     val rooted = TreeMap<Int, MutableList<Int>>()
     val chains = TreeMap<Int, MutableList<List<Int>>>()
     val readAccess = TreeMap<Int, MutableList<List<String>>>()
-    val sinkTrees = ArrayList<BranchSinkTreeOut>()
-    val out =
-      trees.mapIndexed { i, (root, tree) ->
+    var treeCount = 0
+    try {
+      for ((i, root) in context.roots(golden).withIndex()) {
+        val tree = context.tree(root, defaultStops(root.direction, throughCells = false))
         val key = "${root.direction.label}.${root.kind}"
         counts.merge("trees.$key", 1, Int::plus)
         if (tree.truncated) counts.merge("truncated.$key", 1, Int::plus)
         for (t in tree.terminals) counts.merge("terminals.${t.path.key.kind}", 1, Int::plus)
-        val result = branchContext.out(root, tree, clean = false, tables, sinkTables, withHops = withHops)
+        val prepared = context.prepare(root, tree)
+        for (variant in listOfNotNull(withHops, withoutHops)) {
+          val result = context.out(prepared, clean = false, variant.main, variant.sinks, withHops = variant.withHops)
+          variant.trees.add(exportJson.encodeToJsonElement(result.main))
+          result.sinks?.let {
+            variant.sinkTrees.add(exportJson.encodeToJsonElement(it.copy(tree = i)))
+            variant.sinkTerminals += it.terminals.size
+          }
+        }
+        if (withHops != null && withHops.trees.chars >= BRANCHES_MAX_BYTES) {
+          withHops.close()
+          withHops = null
+        }
         // The main file's terminals are the tree's non-sink terminals, in order.
         val kept = tree.terminals.filter { it.path.key.kind != "sink" }
         if (root.kind == "cell" && root.ref != null) {
@@ -854,9 +884,13 @@ class Exporter(
           }
           if (t.path.key.kind == "cellRead") readers.getOrPut(ref) { ArrayList() } += listOf(i, j)
         }
-        result.sinks?.let { sinkTrees += it.copy(tree = i) }
-        result.main
+        treeCount++
       }
+    } catch (e: Throwable) {
+      withHops?.close()
+      withoutHops.close()
+      throw e
+    }
     val links =
       (writers.keys + readers.keys + rooted.keys).toSortedSet().map { c ->
         val wa = writeAccess[c].orEmpty()
@@ -866,10 +900,9 @@ class Exporter(
         val shared = cellFacts[c].sym?.let(program::isSharedByInstances) == true
         CellLinkOut(c, writers[c].orEmpty(), rooted[c].orEmpty(), readers[c].orEmpty(), wa, chains[c].orEmpty(), ra, compat, if (shared) "any" else "same")
       }
-    counts["trees"] = out.size
-    counts["sinkTerminalsSplit"] = sinkTrees.sumOf { it.terminals.size }
-    if (!withHops) counts["hopDetailDropped"] = 1
-    return BranchFiles(tables, sinkTables, out, sinkTrees, links, counts)
+    counts["trees"] = treeCount
+    counts["sinkTerminalsSplit"] = withoutHops.sinkTerminals
+    return BranchFiles(withHops, withoutHops, links, counts)
   }
 
   /** Lambdas that run as composable content: invoked as content, or passed where a composable function type is expected. */
