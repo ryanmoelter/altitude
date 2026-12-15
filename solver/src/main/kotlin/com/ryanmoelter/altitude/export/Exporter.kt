@@ -838,8 +838,9 @@ class Exporter(
   fun branchFiles(golden: List<GoldenQuery> = emptyList()): BranchFiles {
     val context = branchContext(TraceRunner.Refs(edgeAggs.keys.withIndex().associate { it.value to it.index }, memberAggs.keys.withIndex().associate { it.value to it.index })).first
     val counts = TreeMap<String, Int>()
-    var withHops: BranchVariant? = BranchVariant(withHops = true)
-    val withoutHops = BranchVariant(withHops = false)
+    var withHops: BranchVariant? = null
+    var withoutHops: BranchVariant? = null
+    var returned = false
     val writers = TreeMap<Int, MutableList<List<Int>>>()
     val writeAccess = TreeMap<Int, MutableList<List<String>>>()
     val readers = TreeMap<Int, MutableList<List<Int>>>()
@@ -848,6 +849,8 @@ class Exporter(
     val readAccess = TreeMap<Int, MutableList<List<String>>>()
     var treeCount = 0
     try {
+      withHops = BranchVariant(withHops = true)
+      withoutHops = BranchVariant(withHops = false)
       for ((i, root) in context.roots(golden).withIndex()) {
         val tree = context.tree(root, defaultStops(root.direction, throughCells = false))
         val key = "${root.direction.label}.${root.kind}"
@@ -886,23 +889,25 @@ class Exporter(
         }
         treeCount++
       }
-    } catch (e: Throwable) {
-      withHops?.close()
-      withoutHops.close()
-      throw e
-    }
-    val links =
-      (writers.keys + readers.keys + rooted.keys).toSortedSet().map { c ->
-        val wa = writeAccess[c].orEmpty()
-        val ra = readAccess[c].orEmpty()
-        val compat = wa.map { w -> ra.joinToString("") { r -> COMPAT_CODES.getValue(accessCompat(w, r)) } }
-        for (code in compat.joinToString("")) counts.merge("links.compat.${COMPAT_CODES.entries.first { it.value == code.toString() }.key}", 1, Int::plus)
-        val shared = cellFacts[c].sym?.let(program::isSharedByInstances) == true
-        CellLinkOut(c, writers[c].orEmpty(), rooted[c].orEmpty(), readers[c].orEmpty(), wa, chains[c].orEmpty(), ra, compat, if (shared) "any" else "same")
+      val links =
+        (writers.keys + readers.keys + rooted.keys).toSortedSet().map { c ->
+          val wa = writeAccess[c].orEmpty()
+          val ra = readAccess[c].orEmpty()
+          val compat = wa.map { w -> ra.joinToString("") { r -> COMPAT_CODES.getValue(accessCompat(w, r)) } }
+          for (code in compat.joinToString("")) counts.merge("links.compat.${COMPAT_CODES.entries.first { it.value == code.toString() }.key}", 1, Int::plus)
+          val shared = cellFacts[c].sym?.let(program::isSharedByInstances) == true
+          CellLinkOut(c, writers[c].orEmpty(), rooted[c].orEmpty(), readers[c].orEmpty(), wa, chains[c].orEmpty(), ra, compat, if (shared) "any" else "same")
+        }
+      counts["trees"] = treeCount
+      counts["sinkTerminalsSplit"] = withoutHops.sinkTerminals
+      return BranchFiles(withHops, withoutHops, links, counts).also { returned = true }
+    } finally {
+      // Once returned, the caller's BranchFiles owns the spools.
+      if (!returned) {
+        withHops?.close()
+        withoutHops?.close()
       }
-    counts["trees"] = treeCount
-    counts["sinkTerminalsSplit"] = withoutHops.sinkTerminals
-    return BranchFiles(withHops, withoutHops, links, counts)
+    }
   }
 
   /** Lambdas that run as composable content: invoked as content, or passed where a composable function type is expected. */
