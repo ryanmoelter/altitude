@@ -93,9 +93,10 @@ sealed interface ValueGoal {
  * every run. [stop] names locations the search settles but does not leave.
  *
  * A state is not expanded when a settled state at the same location, with the same projection and
- * write, reached for no more, keeps only the innermost of its calls and containers. Fewer known
- * calls allow every return these allow, and fewer known containers never cost more, so the settled
- * state reaches everything this one does, for no more.
+ * write, reached for less, keeps only the innermost of its calls and containers. Fewer known calls
+ * allow every return these allow, and fewer known containers never cost more, so the settled state
+ * reaches everything this one does, for less. One reached for the same cost does not cover it: the
+ * paths through both would then count only once where they meet again.
  */
 class ValueSearch(private val program: Program, private val budget: Int) {
   class Run internal constructor(val start: Set<String>) {
@@ -310,7 +311,7 @@ private fun coveredBySettled(state: ValueState, cost: PathCost, nodes: Map<Value
     if (i == 0 && j == 0) continue
     val wider = nodes[state.copy(calls = state.calls.subList(i, state.calls.size), held = state.held.subList(j, state.held.size))] ?: continue
     // A search guided by an estimate can settle the wider state at a higher cost.
-    if (wider.settled && wider.cost <= cost) return true
+    if (wider.settled && wider.cost < cost) return true
   }
   return false
 }

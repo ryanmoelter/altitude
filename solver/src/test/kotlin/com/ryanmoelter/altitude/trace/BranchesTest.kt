@@ -425,6 +425,25 @@ class BranchesTest {
     assertEquals(listOf(end1.id, end2.id), tree.terminals.map { tree.nodes[it.node].state!!.location })
   }
 
+  private val beside = node(0, "localRef")
+
+  /**
+   * As [callsProgram], and `root` also reaches `p` through `beside`, by an edge that keeps no calls:
+   * `p` with no calls and `p` inside either call cost the same, and each call's result is reached
+   * from `p` with no calls and from `p` inside that call.
+   */
+  private val tiedProgram =
+    Program(callsProgram.facts.copy(nodes = callsProgram.facts.nodes + beside, flows = callsProgram.facts.flows + flow(root.id, beside.id) + flow(beside.id, param.sym)), Derived())
+
+  @Test
+  fun pathsThroughAStateThatKnowsMoreCallsAtTheSameCostAreCounted() {
+    val run = ValueSearch(tiedProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Everything)
+    assertEquals(2, run.count(ValueState(end1.id, emptyList())))
+    assertEquals(2, run.count(ValueState(end2.id, emptyList())))
+    val traced = ValueSearch(tiedProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Locations(setOf(end1.id)))
+    assertEquals(2, traced.count(traced.end!!))
+  }
+
   @Test
   fun aCleanOnlySearchSettlesNoStateBehindAGuess() {
     val all = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything)
