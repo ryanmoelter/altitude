@@ -214,8 +214,7 @@ class CostsToGoal(
   private val arrivals = HashMap<String, List<Pair<String?, String?>>>()
   private var stoppedAt: PathCost? = null
 
-  var states = 0
-    private set
+  private var states = 0
 
   val truncated: Boolean
     get() = stoppedAt != null
