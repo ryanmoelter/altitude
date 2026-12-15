@@ -374,6 +374,21 @@ class BranchesTest {
     }
   }
 
+  @Test
+  fun aSearchSteeredByCostsToGoalFindsThePlainSearchsCost() {
+    for (program in listOf(callsProgram, listProgram, logProgram, boxProgram, cellProgram, shortcutProgram)) {
+      val locations = program.valueEdges.keys + program.valueEdges.values.flatten().map { it.to }
+      for (goal in locations) for (depth in 0..2) {
+        val costs = CostsToGoal(program, setOf(goal), 1000, callDepth = depth)
+        for (start in locations) {
+          val plain = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)))
+          val steered = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)), rest = costs::rest)
+          assertEquals(plain.end?.let(plain.best::getValue), steered.end?.let(steered.best::getValue), "$start to $goal at depth $depth")
+        }
+      }
+    }
+  }
+
   /** Every call list [Program.callsAfter] takes into a list a [KnownCalls] admits is one the lists [Program.callsBefore] gives admit. */
   @Test
   fun callsBeforeAdmitsEveryListThatLeadsIntoTheCallsAfter() {

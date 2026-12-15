@@ -262,22 +262,13 @@ class CostsToGoal(
   /** What the cheapest path from [state] to the goal costs at least, or null when there is none. */
   fun rest(state: ValueState): PathCost? = cheapest(state.location, state.projected, state.filled, KnownCalls(state.calls, exact = true)) ?: stoppedAt
 
-  /**
-   * The cheapest settled state that holds [known]'s lists or lists of only their innermost calls.
-   * A state that knows fewer calls reaches the goal for no more, so its cost bounds this one's, and
-   * its own search back covers what this one's would. An exactly empty list is the exception: no
-   * edge enters a call into it, so it bounds only itself.
-   */
+  /** The cheapest settled state that admits every list [known] admits. */
   private fun cheapest(location: String, projected: String?, filled: String?, known: KnownCalls): PathCost? {
     val calls = known.calls
-    var out: PathCost? = null
+    var out = if (known.exact) settled[Back(location, projected, filled, known)] else null
     for (i in 0..calls.size) {
-      val inner = calls.subList(i, calls.size)
-      for (exact in listOf(false, true)) {
-        if (exact && inner.isEmpty() && (calls.isNotEmpty() || !known.exact)) continue
-        val cost = settled[Back(location, projected, filled, KnownCalls(inner, exact))] ?: continue
-        if (out == null || cost < out) out = cost
-      }
+      val cost = settled[Back(location, projected, filled, KnownCalls(calls.subList(i, calls.size), exact = false))] ?: continue
+      if (out == null || cost < out) out = cost
     }
     return out
   }
