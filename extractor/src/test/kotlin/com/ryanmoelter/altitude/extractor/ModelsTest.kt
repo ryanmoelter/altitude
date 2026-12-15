@@ -104,6 +104,18 @@ class ModelsTest {
     assertFalse(reaches(param("stranger"), local("found")))
   }
 
+  @Test
+  fun oneElementAddedToAListJoinsWithoutItsContents() {
+    fun slot(line: Int, callee: String) = facts.calls.single { it.id.startsWith("models/Collections.kt:$line:") && callee in it.target }.result + "#<elem>"
+    fun joins(from: String, to: String) = derived.flows.any { it.kind == "summary" && it.from == from && it.to == to }
+    val nested = slot(22, "listOf")
+    assertTrue(derived.flows.any { it.kind == "summary" && it.to == slot(23, "mutableListOf") && it.ruleId == "kotlin-stdlib.yaml#plusAssign.element" })
+    assertFalse(joins(nested, slot(23, "mutableListOf")), "+= of one list adds the list, not its elements")
+    assertTrue(derived.flows.any { it.kind == "summary" && it.to == slot(31, "kotlin/collections/plus") && it.ruleId == "kotlin-stdlib.yaml#plus.element" })
+    assertFalse(joins(slot(31, "kotlin/to"), slot(31, "kotlin/collections/plus")), "+ of one pair adds the pair, not its parts")
+    assertTrue(joins(slot(28, "listOf"), slot(27, "mutableListOf")), "+= of a list adds its elements")
+  }
+
   // Flow operators, StateFlow and SharedFlow
 
   @Test

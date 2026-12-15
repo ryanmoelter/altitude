@@ -17,3 +17,17 @@ fun collections(first: Item, second: Item, stranger: Item): String {
   sink(right)
   return names.joinToString()
 }
+
+fun appended(inner: Item, outsider: Item) {
+  val nested = listOf(inner)
+  val outer = mutableListOf<List<Item>>()
+  outer += nested
+  val whole = outer.first()
+  sink(whole)
+  val flat = mutableListOf<Item>()
+  flat += listOf(outsider)
+  val joined = flat.first()
+  sink(joined)
+  val pairs = listOf<Pair<Item, Item>>() + (inner to outsider)
+  sink(pairs.first())
+}
