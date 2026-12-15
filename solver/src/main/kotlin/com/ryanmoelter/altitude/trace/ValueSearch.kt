@@ -99,12 +99,18 @@ sealed interface ValueGoal {
  */
 class ValueSearch(private val program: Program, private val budget: Int) {
   class Run internal constructor(val start: Set<String>) {
-    val best = HashMap<ValueState, PathCost>()
-    val paths = HashMap<ValueState, Long>()
-    val via = HashMap<ValueState, Pair<ValueState, FlowFact>>()
+    internal val nodes = HashMap<ValueState, Reached>()
 
     /** In the order the search settled them. */
-    val settled = LinkedHashSet<ValueState>()
+    val settled = ArrayList<ValueState>()
+
+    /** The cheapest cost [state] was reached for, or null when it was not. */
+    fun cost(state: ValueState): PathCost? = nodes[state]?.cost
+
+    /** How many paths of [cost] reach [state], up to [PATH_COUNT_CAP]. */
+    fun count(state: ValueState): Long = nodes.getValue(state).count
+
+    fun isSettled(state: ValueState): Boolean = nodes[state]?.settled == true
 
     /** The goal state, or with an exhausted budget the cheapest goal state reached so far. */
     var end: ValueState? = null
@@ -114,15 +120,14 @@ class ValueSearch(private val program: Program, private val budget: Int) {
       internal set
 
     /** The states from a start state to [state], both included. */
-    fun statesTo(state: ValueState): List<ValueState> = generateSequence(state) { via[it]?.first }.toList().asReversed()
+    fun statesTo(state: ValueState): List<ValueState> = generateSequence(state) { nodes[it]?.previous }.toList().asReversed()
 
     fun hopsTo(state: ValueState): List<FlowFact> {
       val hops = ArrayList<FlowFact>()
-      var current = state
-      while (true) {
-        val (previous, edge) = via[current] ?: break
-        hops += edge
-        current = previous
+      var current = nodes[state]
+      while (current?.edge != null) {
+        hops += current.edge!!
+        current = nodes[current.previous!!]
       }
       return hops.asReversed()
     }
@@ -146,18 +151,15 @@ class ValueSearch(private val program: Program, private val budget: Int) {
   ): Run {
     val run = Run(start)
     val goalLocations = (goal as? ValueGoal.Locations)?.locations
-    val best = run.best
-    val paths = run.paths
-    val via = run.via
+    val nodes = run.nodes
     val settled = run.settled
-    val order = HashMap<ValueState, Int>()
+    val settledAt = HashSet<String>()
     val queue = PriorityQueue<Queued>()
     for (location in start.sorted()) {
       val state = ValueState(location, emptyList())
-      order[state] = order.size
-      best[state] = PathCost.ZERO
-      paths[state] = 1
-      queue += Queued(rest?.invoke(state) ?: PathCost.ZERO, PathCost.ZERO, order.getValue(state), state)
+      val rank = nodes.size
+      nodes[state] = Reached(PathCost.ZERO, rank, 1, null, null)
+      queue += Queued(rest?.invoke(state) ?: PathCost.ZERO, PathCost.ZERO, rank, state)
     }
     var end: ValueState? = null
     var steps = 0
@@ -165,8 +167,11 @@ class ValueSearch(private val program: Program, private val budget: Int) {
     val heldLimit = HeldLimit()
     search@ while (queue.isNotEmpty()) {
       val (_, cost, _, current) = queue.poll()
-      if (cost != best[current] || current in settled) continue
-      if (coveredBySettled(current, cost, settled, best)) continue
+      val node = nodes.getValue(current)
+      if (cost != node.cost || node.settled) continue
+      if (current.location in settledAt && coveredBySettled(current, cost, nodes)) continue
+      node.settled = true
+      settledAt += current.location
       settled.add(current)
       if (settling != null && settling(run, current)) break
       if (goalLocations != null && current.location in goalLocations) {
@@ -174,27 +179,29 @@ class ValueSearch(private val program: Program, private val budget: Int) {
         break
       }
       if (current.location !in start && stop(current.location)) continue
-      for (edge in program.valueEdges[current.location].orEmpty()) {
+      for (step in program.steps(current.location)) {
         if (++steps > budget) break@search
-        val target = program.next(current, edge)?.let(heldLimit::admit) ?: continue
-        if (target in settled) continue
-        val next = cost + program.hopCost(edge, current.projected, current.held)
+        val edge = step.edge
+        val target = step.next(current)?.let(heldLimit::admit) ?: continue
+        val known = nodes[target]
+        if (known?.settled == true) continue
+        val next = cost + step.cost(current.projected, current.held)
         if (cleanOnly && (next.anyInstanceReads > 0 || next.stagedHops > 0)) continue
-        val known = best[target]
-        val comparison = if (known == null) -1 else next.compareTo(known)
+        val comparison = if (known == null) -1 else next.compareTo(known.cost)
         if (comparison < 0) {
           val bound = if (rest == null) next else next + (rest(target) ?: continue)
-          val rank = order.getOrPut(target) { order.size }
-          best[target] = next
-          paths[target] = paths.getValue(current)
-          via[target] = current to edge
-          queue += Queued(bound, next, rank, target)
+          val reached = known ?: Reached(next, nodes.size, 0, null, null).also { nodes[target] = it }
+          reached.cost = next
+          reached.count = node.count
+          reached.previous = current
+          reached.edge = edge
+          queue += Queued(bound, next, reached.rank, target)
           if (goalLocations != null && edge.to in goalLocations) {
             val held = reachedAtGoal
-            if (held == null || next < best.getValue(held)) reachedAtGoal = target
+            if (held == null || next < nodes.getValue(held).cost) reachedAtGoal = target
           }
         } else if (comparison == 0) {
-          paths[target] = minOf(paths.getValue(target) + paths.getValue(current), PATH_COUNT_CAP)
+          known!!.count = minOf(known.count + node.count, PATH_COUNT_CAP)
         }
       }
     }
@@ -293,12 +300,17 @@ class CostsToGoal(
 
 private const val REVERSE_CALL_DEPTH = 1
 
-private fun coveredBySettled(state: ValueState, cost: PathCost, settled: Set<ValueState>, best: Map<ValueState, PathCost>): Boolean {
+/** A state a search reached: its cheapest cost so far, the order it was first reached in, and the hop into it. */
+internal class Reached(var cost: PathCost, val rank: Int, var count: Long, var previous: ValueState?, var edge: FlowFact?) {
+  var settled = false
+}
+
+private fun coveredBySettled(state: ValueState, cost: PathCost, nodes: Map<ValueState, Reached>): Boolean {
   for (i in 0..state.calls.size) for (j in 0..state.held.size) {
     if (i == 0 && j == 0) continue
-    val wider = state.copy(calls = state.calls.subList(i, state.calls.size), held = state.held.subList(j, state.held.size))
+    val wider = nodes[state.copy(calls = state.calls.subList(i, state.calls.size), held = state.held.subList(j, state.held.size))] ?: continue
     // A search guided by an estimate can settle the wider state at a higher cost.
-    if (wider in settled && best.getValue(wider) <= cost) return true
+    if (wider.settled && wider.cost <= cost) return true
   }
   return false
 }

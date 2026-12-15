@@ -142,7 +142,7 @@ class BranchSearch(private val program: Program) {
     val hops = run.hopsTo(end)
     val states = run.statesTo(end)
     return BranchPath(
-      key, states, hops, run.best.getValue(end), run.paths.getValue(end), detour,
+      key, states, hops, run.cost(end)!!, run.count(end), detour,
       fieldMismatch = program.fieldMismatches(hops).any { it != null },
       unmatchedReturn = program.unmatchedReturns(hops, states).isNotEmpty(),
     )

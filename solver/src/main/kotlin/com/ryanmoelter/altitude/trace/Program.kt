@@ -205,9 +205,117 @@ class Program(val facts: Facts, val derived: Derived) {
       }
 
   /** The state [edge] leads to from [state], or null when the path may not take it. */
-  fun next(state: ValueState, edge: FlowFact): ValueState? {
-    val calls = callsAfter(state.calls, edge, state.projected, state.filled) ?: return null
-    return ValueState(edge.to, calls, projects(edge), fills(edge), held(edge, state.held))
+  fun next(state: ValueState, edge: FlowFact): ValueState? = stepOf(edge).next(state)
+
+  private val steps = HashMap<String, List<Step>>()
+
+  /** The edges that leave [location], each with what a search needs to know about it worked out once. */
+  fun steps(location: String): List<Step> = steps.getOrPut(location) { valueEdges[location].orEmpty().map(::Step) }
+
+  private fun stepOf(edge: FlowFact): Step = steps(edge.from).firstOrNull { it.edge == edge } ?: Step(edge)
+
+  /** An edge with everything [next] and [hopCost] know about it before they see a state. */
+  inner class Step(val edge: FlowFact) {
+    private val kind = edge.kind
+    private val fromElement = edge.from.endsWith(ELEMENT)
+    private val heldBy = kind == HELD_BY
+    private val fromCell = fromElement && cellAt(edge.from.removeSuffix(ELEMENT)) != null
+    private val toElement = edge.to.endsWith(ELEMENT)
+    private val projects = projects(edge)
+    private val fills = fills(edge)
+    private val entersContents = entersContents(edge)
+    private val toContainer = if (entersContents) original(edge.to.removeSuffix(ELEMENT)) else null
+    private val toOriginal = original(edge.to)
+    private val toMarks = contextKey(edge.to)
+    private val projectedHere = edge.at + PROJECTED_IN
+
+    /** The copy marks of the edges from the same location, by the same kind and call, to [edge]'s target or a copy of it. */
+    private val sameTargetMarks: Set<String> by lazy {
+      valueEdges[edge.from].orEmpty().filter { it.kind == kind && it.at == edge.at && original(it.to) == toOriginal }.mapTo(HashSet()) { contextKey(it.to) }
+    }
+
+    private val origin = if (fromElement) null else frame(edge.from)
+    private val target = if (fromElement) null else frame(edge.to)
+    private val entries = callsEntered[edge.from]
+    private val entry = entries?.let { it.singleOrNull() ?: (ONE_OF + edge.from) }
+    private val entriesInOrigin = entries?.all { callers[it]?.let(::frame) == origin } == true
+    private val returned = if ((kind == "return" || kind == "invokeReturn") && edge.from.endsWith(RETURN)) callsByResult[edge.to] else null
+
+    /** Whether the edge reads unprojected contents in another declaration than the one that made the container. */
+    private val readsElsewhere: Boolean =
+      fromElement && !heldBy && !fromCell && !toElement && '~' !in edge.from && home(edge.from.removeSuffix(ELEMENT))?.let { it != home(edge.to) } == true
+
+    private val costs: Array<PathCost> = run {
+      val choices = if (kind == "contentOf") containerChoices[edge.from] ?: 1 else 1
+      val derived = kind == "memberOf" || kind == "partOf" || heldBy || choices > 1
+      val meeting = if (kind == "contentOf") choices else fanIn[edge.to] ?: 1
+      val shared = isSharedByInstances(edge.from)
+      Array(2) { anyInstance ->
+        PathCost(if (shared || anyInstance == 1) 1 else 0, if (isStaged(edge.to)) 1 else 0, bits(meeting), if (derived) 1 else 0, 1)
+      }
+    }
+
+    fun next(state: ValueState): ValueState? {
+      val calls = callsAfter(state.calls, state.projected, state.filled) ?: return null
+      return ValueState(edge.to, calls, projects, fills, held(state.held))
+    }
+
+    fun cost(projected: String?, held: List<String>): PathCost = costs[if (readsAnyContainer(projected, held)) 1 else 0]
+
+    fun held(held: List<String>): List<String> {
+      val top = held.lastOrNull()
+      return when {
+        heldBy -> (held + toOriginal).takeLast(HELD_DEPTH)
+        kind == "partOf" -> if (top == null) held else (held + IN_OBJECT).takeLast(HELD_DEPTH)
+        kind == "memberOf" -> if (top == IN_OBJECT) held.dropLast(1) else emptyList()
+        entersContents -> if (top == null || top == IN_OBJECT) emptyList() else held.dropLast(1)
+        else -> held
+      }
+    }
+
+    fun entersOtherContainer(held: List<String>): Boolean {
+      val top = held.lastOrNull()
+      return top != null && top != IN_OBJECT && entersContents && toContainer != top
+    }
+
+    fun readsAnyContainer(projected: String?, held: List<String>): Boolean {
+      if (entersOtherContainer(held)) return true
+      if (!fromElement || heldBy || fromCell) return false
+      if (projected != null) return !projected.startsWith(projectedHere)
+      return readsElsewhere
+    }
+
+    private fun breaksProjection(projected: String?): Boolean {
+      if (projected == null) return false
+      if (heldBy) return true
+      if (!projected.startsWith(projectedHere)) return false
+      val marks = projected.substring(projectedHere.length)
+      return toMarks != marks && marks in sameTargetMarks
+    }
+
+    fun callsAfter(calls: List<String>, projected: String?, filled: String?): List<String>? {
+      if (breaksProjection(projected)) return null
+      if (fromElement) {
+        if (fromCell) return emptyList()
+        val sameCall = if (heldBy) filled == edge.at else projected?.substringBefore(PROJECTED_IN) == edge.at
+        return if (sameCall) calls else emptyList()
+      }
+      if (origin == null) return emptyList()
+      when (kind) {
+        "arg", "receiver", "invokeArg" -> {
+          // A bound reference's receiver enters no call here; the function runs when it is invoked.
+          if (target == null || entry == null) return emptyList()
+          // An implicit `this` passed from inside a lambda leaves the run that `this` belongs to.
+          return enter(if (entriesInOrigin) calls else emptyList(), entry)
+        }
+        "return", "invokeReturn" -> if (returned != null) {
+          val innermost = calls.lastOrNull() ?: return calls
+          return if (returned.any { entered(innermost, it) }) calls.dropLast(1) else null
+        }
+        "override", "summary" -> if (target != null) return calls
+      }
+      return if (target == origin || toElement) calls else emptyList()
+    }
   }
 
   /**
@@ -216,16 +324,7 @@ class Program(val facts: Facts, val derived: Derived) {
    * the innermost container and a projection leaves the innermost object. A projection out of
    * anything else starts a value the stack says nothing about, so it empties.
    */
-  fun held(edge: FlowFact, held: List<String>): List<String> {
-    val top = held.lastOrNull()
-    return when {
-      edge.kind == HELD_BY -> (held + original(edge.to)).takeLast(HELD_DEPTH)
-      edge.kind == "partOf" -> if (top == null) held else (held + IN_OBJECT).takeLast(HELD_DEPTH)
-      edge.kind == "memberOf" -> if (top == IN_OBJECT) held.dropLast(1) else emptyList()
-      entersContents(edge) -> if (top == null || top == IN_OBJECT) emptyList() else held.dropLast(1)
-      else -> held
-    }
-  }
+  fun held(edge: FlowFact, held: List<String>): List<String> = stepOf(edge).held(held)
 
   /** A step into the contents of a container other than a cell, which is shared state by design. */
   private fun entersContents(edge: FlowFact): Boolean =
@@ -236,11 +335,7 @@ class Program(val facts: Facts, val derived: Derived) {
    * port that many callers pass their own container to reaches every caller's contents, and only
    * the path's own container is the one this value was put in.
    */
-  fun entersOtherContainer(edge: FlowFact, held: List<String>): Boolean {
-    val top = held.lastOrNull()
-    if (top == null || top == IN_OBJECT || !entersContents(edge)) return false
-    return original(edge.to.removeSuffix(ELEMENT)) != top
-  }
+  fun entersOtherContainer(edge: FlowFact, held: List<String>): Boolean = stepOf(edge).entersOtherContainer(held)
 
   /** The call at which the edge steps from a container to its contents, or null when it does not. */
   fun projects(edge: FlowFact): String? =
@@ -284,30 +379,9 @@ class Program(val facts: Facts, val derived: Derived) {
    * them in another declaration than the one that made the container. Either way the read stands
    * for every container made there. A cell is exempt, being shared state by design.
    */
-  fun readsAnyContainer(edge: FlowFact, projected: String?, held: List<String> = emptyList()): Boolean {
-    if (entersOtherContainer(edge, held)) return true
-    if (!edge.from.endsWith(ELEMENT) || edge.kind == HELD_BY) return false
-    val root = edge.from.removeSuffix(ELEMENT)
-    if (cellAt(root) != null) return false
-    if (projected != null) return edge.at != projected.substringBefore(PROJECTED_IN)
-    if (edge.to.endsWith(ELEMENT) || '~' in root) return false
-    val made = home(root) ?: return false
-    return made != home(edge.to)
-  }
+  fun readsAnyContainer(edge: FlowFact, projected: String?, held: List<String> = emptyList()): Boolean = stepOf(edge).readsAnyContainer(projected, held)
 
-  fun hopCost(edge: FlowFact, projected: String?, held: List<String> = emptyList()): PathCost {
-    val choices = if (edge.kind == "contentOf") containerChoices[edge.from] ?: 1 else 1
-    val derived = edge.kind == "memberOf" || edge.kind == "partOf" || edge.kind == HELD_BY || choices > 1
-    val meeting = if (edge.kind == "contentOf") choices else fanIn[edge.to] ?: 1
-    val anyInstance = isSharedByInstances(edge.from) || readsAnyContainer(edge, projected, held)
-    return PathCost(
-      anyInstanceReads = if (anyInstance) 1 else 0,
-      stagedHops = if (isStaged(edge.to)) 1 else 0,
-      conflation = bits(meeting),
-      derivedHops = if (derived) 1 else 0,
-      length = 1,
-    )
-  }
+  fun hopCost(edge: FlowFact, projected: String?, held: List<String> = emptyList()): PathCost = stepOf(edge).cost(projected, held)
 
   private val stagingAnnotated: Set<String> =
     facts.annotations.filter { "Preview" in it.annFq.substringAfterLast('/') }.mapTo(HashSet()) { it.sym }

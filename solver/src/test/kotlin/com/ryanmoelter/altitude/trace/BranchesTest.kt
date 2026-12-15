@@ -377,8 +377,8 @@ class BranchesTest {
       for (terminal in tree.terminals) {
         val start = terminal.path.states.first().location
         val run = ValueSearch(program, TraceOptions().searchBudget).run(setOf(start), ValueGoal.Locations(setOf(root)))
-        assertEquals(run.best.getValue(run.end!!), terminal.path.cost)
-        assertEquals(run.paths.getValue(run.end!!), terminal.path.equalCost)
+        assertEquals(run.cost(run.end!!), terminal.path.cost)
+        assertEquals(run.count(run.end!!), terminal.path.equalCost)
       }
     }
   }
@@ -392,7 +392,7 @@ class BranchesTest {
         for (start in locations) {
           val plain = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)))
           val steered = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)), rest = costs::rest)
-          assertEquals(plain.end?.let(plain.best::getValue), steered.end?.let(steered.best::getValue), "$start to $goal at depth $depth")
+          assertEquals(plain.end?.let(plain::cost), steered.end?.let(steered::cost), "$start to $goal at depth $depth")
         }
       }
     }
@@ -431,7 +431,7 @@ class BranchesTest {
     val clean = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything, cleanOnly = true)
     assertTrue(onlyIn2.id in all.settled.map { it.location })
     assertFalse(onlyIn2.id in clean.settled.map { it.location })
-    assertEquals(all.best.filterKeys { it.location == logged.id }.values.min(), clean.best.filterKeys { it.location == logged.id }.values.min())
+    assertEquals(all.settled.filter { it.location == logged.id }.minOf { all.cost(it)!! }, clean.settled.filter { it.location == logged.id }.minOf { clean.cost(it)!! })
   }
 
   @Test

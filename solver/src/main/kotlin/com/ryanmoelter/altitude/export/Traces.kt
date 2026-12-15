@@ -337,7 +337,7 @@ class TraceRunner(
     val run = ValueSearch(program, options.searchBudget).run(start, ValueGoal.Locations(goal))
     val last = run.end ?: return null
     val states = run.statesTo(last)
-    return Leg(run.hopsTo(last), states.dropLast(1), run.best.getValue(last), run.paths.getValue(last), run.exhausted)
+    return Leg(run.hopsTo(last), states.dropLast(1), run.cost(last)!!, run.count(last), run.exhausted)
   }
 
   private fun nodePath(hops: List<TraceHopOut>): List<String> =

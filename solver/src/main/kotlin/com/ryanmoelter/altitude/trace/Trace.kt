@@ -107,8 +107,6 @@ class Tracer(private val program: Program, private val options: TraceOptions = T
     appendLine()
 
     val run = ValueSearch(program, options.searchBudget).run(start.locations, ValueGoal.Locations(goal.locations))
-    val best = run.best
-    val paths = run.paths
     val exhausted = run.exhausted
     if (exhausted) {
       appendLine("The search stopped at its budget of ${options.searchBudget} steps, so it is incomplete.")
@@ -129,13 +127,13 @@ class Tracer(private val program: Program, private val options: TraceOptions = T
       return
     }
     val hops = run.hopsTo(end)
-    val count = paths.getValue(end)
+    val count = run.count(end)
     val total = if (count >= PATH_COUNT_CAP) "at least $PATH_COUNT_CAP" else "$count"
     if (exhausted) {
-      appendLine("A path found before the budget ran out, which a cheaper one may beat: ${best.getValue(end).describe()}.")
+      appendLine("A path found before the budget ran out, which a cheaper one may beat: ${run.cost(end)!!.describe()}.")
       appendLine("At least $count paths have this cost; the one the search reached first is shown.")
     } else {
-      appendLine("Best path: ${best.getValue(end).describe()}.")
+      appendLine("Best path: ${run.cost(end)!!.describe()}.")
       appendLine("$total paths have this cost; the one the search reached first is shown.")
     }
     appendLine(
