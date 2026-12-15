@@ -67,6 +67,15 @@ This is the cheapest abstraction that keeps a value connected to the collection 
 - **`groupBy`, `chunked` and the like** make the result's element the receiver's element, losing the grouping.
 - **A stream's slot is every value it ever carries.** `filter` and `distinctUntilChanged` pass everything.
 
+An element port takes a library container, stream or holder, so it skips an object whose type rules that out, though a merge in the flow graph brings the object there. The type is the class an object creation names, or else the static type of the expression or `this` where the object first appears, which then counts with its subclasses. A source class rules it out when each of its supertypes is `Any`, a source class that does too, or a class a model file lists under `elementless`:
+
+```yaml
+elementless:
+  - class:com/google/flatbuffers/Table
+```
+
+List a library class there only when neither it nor any subclass is something a model reads an element of.
+
 The solver records which objects reach a port as `contentOf` edges, from the port to each slot. They show in a value trace so a reader sees which container a hop went through.
 
 ## Cells
@@ -157,6 +166,7 @@ Copies (`docs/facts.md`) keep one caller's values apart from another's in small 
 | `kotlinx-coroutines.yaml` | Coroutine builders, `Flow` operators, `StateFlow`, `SharedFlow`, `Channel`, `Mutex` |
 | `compose.yaml` | `remember`, `mutableStateOf`, effects, `collectAsState`, `@Composable` content parameters |
 | `magellanx.yaml` | Fields attached to a lifecycle and their delegates, `composable` content |
+| `flatbuffers.yaml` | No entries; generated tables and structs hold no elements |
 
 `layer-hints.yaml` sits in the same folder but holds no entries. The export reads it to place classes and members in layers; `docs/export.md` describes it.
 

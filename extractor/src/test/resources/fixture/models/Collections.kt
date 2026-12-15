@@ -31,3 +31,19 @@ fun appended(inner: Item, outsider: Item) {
   val pairs = listOf<Pair<Item, Item>>() + (inner to outsider)
   sink(pairs.first())
 }
+
+class Holder(val held: Item)
+
+class Bag : ArrayList<Item>()
+
+var shelf: Any? = null
+
+@Suppress("UNCHECKED_CAST")
+fun shelved(stocked: Item, packed: Item) {
+  shelf = Holder(stocked)
+  shelf = stocked.name.trim()
+  shelf = Bag()
+  shelf = listOf(packed)
+  val list = shelf as List<Item>
+  sink(list.first())
+}

@@ -1,0 +1,4 @@
+# FlatBuffers: generated tables and structs are accessors over a buffer, never containers.
+elementless:
+  - class:com/google/flatbuffers/Table
+  - class:com/google/flatbuffers/Struct

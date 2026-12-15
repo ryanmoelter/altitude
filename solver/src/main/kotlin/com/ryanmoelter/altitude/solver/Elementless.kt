@@ -1,0 +1,68 @@
+package com.ryanmoelter.altitude.solver
+
+import com.ryanmoelter.altitude.facts.DeclFact
+import com.ryanmoelter.altitude.facts.Facts
+
+private const val ANY = "class:kotlin/Any"
+
+/**
+ * Which objects can hold no element a model reads, by the type of the expression that created
+ * them. A model's element port takes a library container, stream or holder, so an object whose
+ * type rules that out never meets the port at run time, though a merge in the flow graph may
+ * bring it there.
+ *
+ * A source class holds no element when each of its supertypes is `Any`, a source class that holds
+ * none, or a library class in [library]. A static type also needs every subclass to hold none; an
+ * object creation names its class exactly.
+ */
+internal class Elementless(facts: Facts, private val decls: Map<String, DeclFact>, private val library: Set<String>) {
+  private val nodes = facts.nodes.associateBy { it.id }
+  private val supers = facts.supertypes.groupBy({ it.cls }, { it.sup })
+  private val subs = facts.supertypes.groupBy({ it.sup }, { it.cls })
+  private val byName: Map<String, String> =
+    (decls.keys.filter(::isSource) + library)
+      .associateBy { it.removePrefix("class:").replace('/', '.') }
+  private val own = HashMap<String, Boolean>()
+  private val family = HashMap<String, Boolean>()
+
+  /** Whether the object created at [root] holds no element. */
+  fun holdsNone(root: String): Boolean {
+    val id = withoutContext(root)
+    if (id.endsWith(THIS_SUFFIX)) {
+      val owner = decls[id.removeSuffix(THIS_SUFFIX)]?.owner ?: return false
+      return withSubclasses(owner)
+    }
+    val node = nodes[id] ?: return false
+    val target = node.target
+    if (node.kind == "objectCreation" && target != null && (target in library || isSource(target))) return exactly(target)
+    val type = node.type?.let(::className) ?: return false
+    return withSubclasses(byName[type] ?: return false)
+  }
+
+  private fun className(type: String): String = type.substringBefore('<').trimEnd('?', '!')
+
+  private fun isSource(cls: String) = decls[cls]?.let { it.kind in CLASS_KINDS && it.file != null && cls.startsWith("class:") } == true
+
+  private fun exactly(cls: String): Boolean {
+    if (cls in library) return true
+    own[cls]?.let { return it }
+    own[cls] = false
+    val result = isSource(cls) && supers[cls].orEmpty().all { it == ANY || it in library || exactly(it) }
+    own[cls] = result
+    return result
+  }
+
+  private fun withSubclasses(cls: String): Boolean {
+    if (cls in library) return true
+    family[cls]?.let { return it }
+    family[cls] = false
+    val result = exactly(cls) && subs[cls].orEmpty().all(::withSubclasses)
+    family[cls] = result
+    return result
+  }
+
+  private companion object {
+    const val THIS_SUFFIX = "#<this>"
+    val CLASS_KINDS = setOf("class", "object", "interface")
+  }
+}

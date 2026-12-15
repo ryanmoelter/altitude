@@ -116,6 +116,16 @@ class ModelsTest {
     assertTrue(joins(slot(28, "listOf"), slot(27, "mutableListOf")), "+= of a list adds its elements")
   }
 
+  @Test
+  fun anObjectWhoseTypeHoldsNoElementsGetsNoElementSlot() {
+    fun created(line: Int, kind: String) = facts.nodes.single { it.id.startsWith("models/Collections.kt:$line:") && it.kind == kind }.id
+    fun slotted(root: String) = derived.flows.any { it.kind == "contentOf" && it.to == root + "#<elem>" }
+    assertTrue(slotted(created(46, "callResult")), "the list on the shelf has a slot")
+    assertTrue(slotted(created(45, "objectCreation")), "a source class that extends a list has a slot")
+    assertFalse(slotted(created(43, "objectCreation")), "a source class with no library supertype is not a container")
+    assertFalse(slotted(created(44, "callResult")), "a String is not a container")
+  }
+
   // Flow operators, StateFlow and SharedFlow
 
   @Test

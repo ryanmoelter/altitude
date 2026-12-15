@@ -1,5 +1,23 @@
 # kotlin-stdlib: scope functions, Result, Lazy, Pair, collections and sequences.
 # A Map has one element slot for its values; an entry stands for its value.
+
+# Final value classes: no element port reads one.
+elementless:
+  - class:kotlin/String
+  - class:kotlin/Boolean
+  - class:kotlin/Char
+  - class:kotlin/Byte
+  - class:kotlin/Short
+  - class:kotlin/Int
+  - class:kotlin/Long
+  - class:kotlin/Float
+  - class:kotlin/Double
+  - class:kotlin/UByte
+  - class:kotlin/UShort
+  - class:kotlin/UInt
+  - class:kotlin/ULong
+  - class:kotlin/Unit
+
 entries:
   # Scope functions
 
