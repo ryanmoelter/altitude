@@ -2,10 +2,17 @@
 //
 //   ./gradlew -I <abs>/altitude.init.gradle altitudeManifest -Paltitude.out=<dir>
 //
-// Selection: per project, every Kotlin compilation on a `jvm` target named `main`, and on an
-// `androidJvm` target named after `-Paltitude.androidVariant` (default `debug`). Test,
-// metadata and native compilations are skipped. `-Paltitude.compileTasks=:app:compileDebugKotlin,
-// :compileKotlin` replaces the rule with an explicit list of compile tasks.
+// Selection: per project, every Kotlin compilation on a `jvm` target named `main`. Per `androidJvm`
+// target, the first of these:
+//   1. the compilation named exactly `-Paltitude.androidVariant` (default `debug`);
+//   2. the longest compilation name the variant ends with, so `stagingDebug` selects `debug`;
+//   3. the compilation named `main`, as in an Android library of a multiplatform project.
+// A project with none of them is reported and skipped. Test, metadata and native compilations are
+// skipped. `-Paltitude.compileTasks=:app:compileDebugKotlin,:compileKotlin` replaces the rule with
+// an explicit list of compile tasks.
+//
+// The task prints how many compilations it selected and how the Android projects matched. It warns
+// when more Android projects have no match than were selected.
 //
 // The task depends on what the selected compile tasks depend on (source generators, jars of other
 // projects), never on the compile tasks themselves. A project-to-project classpath entry still
@@ -31,6 +38,8 @@ class AltitudeManifestTask extends DefaultTask {
   @Internal Provider<String> gitSha
   @Internal Provider<String> gitStatus
   @Internal List<String> parts = []
+  @Internal String variant
+  @Internal List<Map<String, Object>> androidMatches = []
 
   @TaskAction
   void write() {
@@ -47,6 +56,27 @@ class AltitudeManifestTask extends DefaultTask {
     parts.each { new File(it).delete() }
     new File(outDir, 'parts').delete()
     logger.lifecycle("Altitude manifest: ${file} (${manifest.compilations.size()} compilations)")
+    reportAndroidMatches()
+  }
+
+  private void reportAndroidMatches() {
+    if (androidMatches.isEmpty()) return
+    def count = { String kind -> androidMatches.count { it.kind == kind } }
+    def none = androidMatches.findAll { it.kind == 'none' }
+    def selectedCount = androidMatches.size() - none.size()
+    logger.lifecycle("Altitude Android projects (${androidMatches.size()}) for variant '${variant}': " +
+      "${count('exact')} exact, ${count('suffix')} suffix match, ${count('main')} main, ${none.size()} no match")
+    if (none) {
+      int cap = 20
+      logger.warn("Altitude: ${none.size()} Android project(s) have no compilation for '${variant}':")
+      none.take(cap).each { logger.warn("  ${it.projectPath}: ${it.names.join(', ') ?: '(no compilations)'}") }
+      if (none.size() > cap) logger.warn("  ... and ${none.size() - cap} more")
+    }
+    if (none.size() > selectedCount) {
+      logger.warn("Altitude: most Android projects have no compilation for '${variant}'. " +
+        "Pass -Paltitude.androidVariant=<name>. Most common compilation names: " +
+        "${AltitudeConfigure.commonNames(none, variant).join(', ')}")
+    }
   }
 }
 
@@ -189,9 +219,13 @@ class AltitudeConfigure {
 
     def override = override(root)
     def found = [] as Set
+    def variant = variant(root)
+    task.variant = variant
     task.header.gradleVersion = root.gradle.gradleVersion
     root.allprojects.sort { it.path }.each { Project p ->
-      def selected = selectedCompilations(p, override, variant(root))
+      def selection = selectedCompilations(p, override, variant)
+      def selected = selection.compilations
+      task.androidMatches.addAll(selection.android)
       if (selected) {
         task.parts << partFile(root, p)
         task.dependsOn(taskPath(p.path, 'altitudeCompilations'))
@@ -211,7 +245,7 @@ class AltitudeConfigure {
     task.partFile = partFile(root, p)
     task.repoRoot = root.rootDir.absolutePath
     root.allprojects.each { task.buildDirs[it.path] = it.layout.buildDirectory.get().asFile.absolutePath }
-    selectedCompilations(p, override(root), variant(root)).each { target, compilation ->
+    selectedCompilations(p, override(root), variant(root)).compilations.each { target, compilation ->
       task.specs << spec(p, root, target, compilation)
       def compileTask = compilation.compileTaskProvider.get()
       task.dependsOn(p.provider { inputProducers(compileTask) })
@@ -239,23 +273,50 @@ class AltitudeConfigure {
     projectPath == ':' ? ":${taskName}" : "${projectPath}:${taskName}"
   }
 
-  static List selectedCompilations(Project p, Set<String> override, String variant) {
+  // Of the compilation names the variant ends with, the longest is the most specific.
+  static Map<String, String> chooseAndroid(String variant, Collection<String> names) {
+    if (variant in names) return [name: variant, kind: 'exact']
+    def suffixes = names.findAll { n ->
+      n && n.length() < variant.length() && Character.isLowerCase(n.charAt(0)) &&
+        variant.endsWith(n.capitalize())
+    }
+    if (suffixes) return [name: suffixes.max { it.length() }, kind: 'suffix']
+    'main' in names ? [name: 'main', kind: 'main'] : [name: null, kind: 'none']
+  }
+
+  static List<String> commonNames(List<Map<String, Object>> unmatched, String variant) {
+    def counts = [:]
+    unmatched.each { m -> m.names.each { n -> counts[n] = (counts[n] ?: 0) + 1 } }
+    counts.findAll { n, _ -> n != variant && !(n ==~ /.*(Test|TestFixtures)$/) }
+      .sort { a, b -> b.value <=> a.value ?: a.key <=> b.key }.keySet().take(5).collect { it as String }
+  }
+
+  // [compilations: [[target, compilation]], android: [[projectPath, kind, names]] per Android target]
+  static Map<String, Object> selectedCompilations(Project p, Set<String> override, String variant) {
     def kotlin = p.extensions.findByName('kotlin')
-    if (kotlin == null) return []
+    if (kotlin == null) return [compilations: [], android: []]
     def targets = kotlin.metaClass.respondsTo(kotlin, 'getTargets') ? kotlin.targets.toList() :
       (kotlin.metaClass.respondsTo(kotlin, 'getTarget') ? [kotlin.target] : [])
     def selected = []
+    def android = []
     targets.sort { it.name }.each { target ->
       def platform = target.platformType.name
       if (!(platform in ['jvm', 'androidJvm'])) return
-      target.compilations.toList().sort { it.name }.each { compilation ->
+      def compilations = target.compilations.toList().sort { it.name }
+      def androidChoice = null
+      if (!override && platform == 'androidJvm') {
+        def names = compilations.collect { it.name as String }
+        androidChoice = chooseAndroid(variant, names)
+        android << [projectPath: p.path, kind: androidChoice.kind, names: names]
+      }
+      compilations.each { compilation ->
         def chosen = override ?
           taskPath(p.path, compilation.compileKotlinTaskName) in override :
-          compilation.name == (platform == 'jvm' ? 'main' : variant)
+          (platform == 'jvm' ? compilation.name == 'main' : compilation.name == androidChoice.name)
         if (chosen) selected << [target, compilation]
       }
     }
-    selected
+    [compilations: selected, android: android]
   }
 
   static Map<String, Object> spec(Project p, Project root, target, compilation) {
