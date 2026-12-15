@@ -61,3 +61,9 @@ fun cached(user: Item) {
   Caches.Users += user
   sink(Caches.Users.first())
 }
+
+class Mystery : MissingList<Item>()
+
+fun mysterious() {
+  shelf = Mystery()
+}

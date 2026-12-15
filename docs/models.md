@@ -67,7 +67,7 @@ This is the cheapest abstraction that keeps a value connected to the collection 
 - **`groupBy`, `chunked` and the like** make the result's element the receiver's element, losing the grouping.
 - **A stream's slot is every value it ever carries.** `filter` and `distinctUntilChanged` pass everything.
 
-An element port takes a library container, stream or holder, so it skips an object whose type rules that out, though a merge in the flow graph brings the object there. The type is the class an object creation names, or else the static type of the expression or `this` where the object first appears, which then counts with its subclasses. A source class rules it out when each of its supertypes is `Any`, a source class that does too, or a class a model file lists under `elementless`:
+An element port takes a library container, stream or holder, so it skips an object whose type rules that out, though a merge in the flow graph brings the object there. The type is the class an object creation names, or else the static type of the expression or `this` where the object first appears, which then counts with its subclasses. A source class rules it out when each of its supertypes is `Any`, a source class that does too, or a class a model file lists under `elementless`, and no type in its header failed to resolve, since a supertype that did not resolve is missing from the facts:
 
 ```yaml
 elementless:

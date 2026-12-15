@@ -12,8 +12,9 @@ private const val ANY = "class:kotlin/Any"
  * bring it there.
  *
  * A source class holds no element when each of its supertypes is `Any`, a source class that holds
- * none, or a library class in [library]. A static type also needs every subclass to hold none; an
- * object creation names its class exactly.
+ * none, or a library class in [library], and no type in its own text outside its members failed to
+ * resolve, since the facts leave out a supertype that did not. A static type also needs every
+ * subclass to hold none; an object creation names its class exactly.
  */
 internal class Elementless(facts: Facts, private val decls: Map<String, DeclFact>, private val library: Set<String>) {
   private val nodes = facts.nodes.associateBy { it.id }
@@ -22,6 +23,8 @@ internal class Elementless(facts: Facts, private val decls: Map<String, DeclFact
   private val byName: Map<String, String> =
     (decls.keys.filter(::isSource) + library)
       .associateBy { it.removePrefix("class:").replace('/', '.') }
+  private val members = decls.values.groupBy { it.owner }
+  private val unresolvedTypes = facts.unresolved.filter { it.kind == "type" }.groupBy { it.at.substringBefore(':') }
   private val own = HashMap<String, Boolean>()
   private val family = HashMap<String, Boolean>()
 
@@ -49,9 +52,16 @@ internal class Elementless(facts: Facts, private val decls: Map<String, DeclFact
     if (cls in library) return true
     own[cls]?.let { return it }
     own[cls] = false
-    val result = isSource(cls) && supers[cls].orEmpty().all { it == ANY || it in library || exactly(it) }
+    val result = isSource(cls) && !hasUnresolvedType(cls) && supers[cls].orEmpty().all { it == ANY || it in library || exactly(it) }
     own[cls] = result
     return result
+  }
+
+  private fun hasUnresolvedType(cls: String): Boolean {
+    val decl = decls.getValue(cls)
+    // An implicit constructor spans the whole class.
+    val inner = members[cls].orEmpty().filter { it.span != decl.span }
+    return unresolvedTypes[decl.file].orEmpty().any { contains(decl, it.at) && inner.none { member -> contains(member, it.at) } }
   }
 
   private fun withSubclasses(cls: String): Boolean {

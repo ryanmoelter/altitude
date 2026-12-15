@@ -137,6 +137,7 @@ class ModelsTest {
     assertTrue(slotted(created(45, "objectCreation")), "a source class that extends a list has a slot")
     assertFalse(slotted(created(43, "objectCreation")), "a source class with no library supertype is not a container")
     assertFalse(slotted(created(44, "callResult")), "a String is not a container")
+    assertTrue(slotted(created(68, "objectCreation")), "a source class whose supertype did not resolve may be a container")
   }
 
   @Test
