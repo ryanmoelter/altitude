@@ -270,6 +270,15 @@ class BranchesTest {
   }
 
   @Test
+  fun endingTheSearchOnceEveryKeepableTerminalIsDecidedKeepsTheSameTree() {
+    val search = BranchSearch(stopProgram)
+    fun paths(keepableSteps: Int) =
+      search.search(Direction.FORWARD, setOf(start.id), stopTerminals, BranchOptions(setOf("cellWrite"), keepableSteps = keepableSteps)).paths.map { Triple(it.key, it.hops, it.detour) to it.cost }
+    // No step for the keepable terminals makes the main search run to the end.
+    assertEquals(paths(0), paths(1_000_000))
+  }
+
+  @Test
   fun aPathThatReadsAnotherFieldThanItBuiltIsNotClean() {
     val tree = tree(boxProgram, Direction.FORWARD, setOf(built.id), boxTerminals)
     val byRef = tree.terminals.associate { it.path.key.ref to it.path }

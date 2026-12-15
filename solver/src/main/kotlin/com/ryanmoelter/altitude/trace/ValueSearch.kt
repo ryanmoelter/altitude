@@ -133,9 +133,17 @@ class ValueSearch(private val program: Program, private val budget: Int) {
    * which no path is clean. [rest] estimates what a state's cheapest path on to the goal costs, or
    * is null when it has none; it must never overestimate, nor drop by more than a hop costs from a
    * state to the next. The search then finds a path of the same cost, though among equal-cost
-   * paths not always the same one.
+   * paths not always the same one. [settling] sees each state as it settles, when its path and
+   * count are final, and ends the search by returning true.
    */
-  fun run(start: Set<String>, goal: ValueGoal, stop: (String) -> Boolean = { false }, rest: ((ValueState) -> PathCost?)? = null, cleanOnly: Boolean = false): Run {
+  fun run(
+    start: Set<String>,
+    goal: ValueGoal,
+    stop: (String) -> Boolean = { false },
+    rest: ((ValueState) -> PathCost?)? = null,
+    cleanOnly: Boolean = false,
+    settling: ((Run, ValueState) -> Boolean)? = null,
+  ): Run {
     val run = Run(start)
     val goalLocations = (goal as? ValueGoal.Locations)?.locations
     val best = run.best
@@ -160,6 +168,7 @@ class ValueSearch(private val program: Program, private val budget: Int) {
       if (cost != best[current] || current in settled) continue
       if (coveredBySettled(current, cost, settled, best)) continue
       settled.add(current)
+      if (settling != null && settling(run, current)) break
       if (goalLocations != null && current.location in goalLocations) {
         end = current
         break

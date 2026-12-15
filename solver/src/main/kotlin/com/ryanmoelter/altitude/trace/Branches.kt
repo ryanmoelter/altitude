@@ -33,6 +33,8 @@ class BranchOptions(
   val stops: Set<String>,
   /** Search steps a forward tree's search may take. */
   val forwardSteps: Int = 50_000_000,
+  /** Steps of the search for the terminals a forward tree can keep, past which the main search runs to the end. */
+  val keepableSteps: Int = 1_000_000,
   /** States each backward search from the root may settle. */
   val backwardStates: Int = 3_000_000,
   /** Steps of each backward terminal's own search, as `trace --value` allows. */
@@ -85,26 +87,30 @@ class BranchSearch(private val program: Program) {
     }
 
   private fun forward(root: Set<String>, terminals: Terminals, options: BranchOptions): BranchSearchResult {
-    val run = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything)
     val seen = root.mapNotNullTo(HashSet()) { terminals.classify(it) }
+    val undecided = keepable(root, terminals, options)?.let { it - seen }?.toMutableSet()
     val paths = ArrayList<BranchPath>()
     val blocked = HashSet<TerminalKey>()
-    for (state in run.settled) {
-      if (state.location in root) continue
-      val key = terminals.classify(state.location) ?: continue
-      // A later state at a blocked terminal costs more than its best path; the detour search owns it.
-      if (key in seen || key in blocked) continue
-      when (passes(run.statesTo(state), root, key, terminals, options)) {
-        Passes.NOTHING -> {}
-        Passes.SAME_REF -> continue
-        Passes.STOP -> {
-          blocked += key
-          continue
+    val run =
+      ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything) { search, state ->
+        val key = terminals.classify(state.location)?.takeIf { state.location !in root }
+        // A later state at a blocked terminal costs more than its best path; the detour search owns it.
+        if (key != null && key !in seen && key !in blocked) {
+          when (passes(search.statesTo(state), root, key, terminals, options)) {
+            Passes.NOTHING -> {
+              seen += key
+              paths += path(key, search, state, detour = false)
+              undecided?.remove(key)
+            }
+            Passes.SAME_REF -> {}
+            Passes.STOP -> {
+              blocked += key
+              undecided?.remove(key)
+            }
+          }
         }
+        undecided?.isEmpty() == true
       }
-      seen += key
-      paths += path(key, run, state, detour = false)
-    }
     blocked -= seen
     var exhausted = run.exhausted
     if (blocked.isNotEmpty()) {
@@ -118,6 +124,18 @@ class BranchSearch(private val program: Program) {
       }
     }
     return BranchSearchResult(paths.sortedBy { it.key }, exhausted)
+  }
+
+  /**
+   * The terminals some path that passes no stop reaches, or null when the search for them takes
+   * more than [BranchOptions.keepableSteps]. A terminal the tree keeps is one, and so is one that
+   * gets a detour, because neither search crosses a stop. Once each has its first state settled,
+   * the main search has decided everything the tree takes from it.
+   */
+  private fun keepable(root: Set<String>, terminals: Terminals, options: BranchOptions): Set<TerminalKey>? {
+    val run = ValueSearch(program, options.keepableSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) })
+    if (run.exhausted) return null
+    return run.settled.mapNotNullTo(HashSet()) { state -> terminals.classify(state.location)?.takeIf { state.location !in root } }
   }
 
   private fun path(key: TerminalKey, run: ValueSearch.Run, end: ValueState, detour: Boolean): BranchPath {
