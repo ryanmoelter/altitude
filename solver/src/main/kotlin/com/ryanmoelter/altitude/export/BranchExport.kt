@@ -91,7 +91,7 @@ class BranchContext(
   private val memberIndex: Map<String, Int>,
   private val nodeIndex: Map<String, Int>,
   private val refs: TraceRunner.Refs,
-  /** States a backward tree's reachability graph may hold. */
+  /** States each search back from a backward tree's root may settle. */
   private val backwardStates: Int = 3_000_000,
 ) {
   private val cellIndex: Map<String, Int> = cellFacts.withIndex().associate { it.value.id to it.index }

@@ -33,7 +33,7 @@ class BranchOptions(
   val stops: Set<String>,
   /** Search steps a forward tree's search may take. */
   val forwardSteps: Int = 50_000_000,
-  /** States the backward reachability graph may hold. */
+  /** States each backward search from the root may settle. */
   val backwardStates: Int = 3_000_000,
   /** Steps of each backward terminal's own search, as `trace --value` allows. */
   val legSteps: Int = TraceOptions().searchBudget,
@@ -66,9 +66,10 @@ class BranchSearchResult(val paths: List<BranchPath>, val truncated: Boolean)
  * terminal of a [BranchOptions.stops] kind is left out, rather than the search stopping there,
  * because stopping would change which of two equal-cost paths the search reaches first.
  *
- * Backward, there is no reverse search yet. The stand-in builds the state graph forward from every
- * terminal that reaches the root ignoring calls, walks it back from the root's states, and runs a
- * forward search from each terminal that reaches the root. It is exact, and slow.
+ * Backward, one search from the root over reversed edges, [CostsToGoal], says what the rest of a
+ * path to the root costs at least from every state. A forward search from each terminal steers by
+ * it, so it finds the cost `trace` would, without first settling everything cheaper; among paths of
+ * equal cost it may take another than `trace` prints.
  */
 class BranchSearch(private val program: Program) {
   private val predecessors: Map<String, List<String>> by lazy {
@@ -164,84 +165,31 @@ class BranchSearch(private val program: Program) {
       val key = terminals.classify(location)?.takeIf { it !in own } ?: continue
       starts.getOrPut(key) { sortedSetOf() } += location
     }
-    val (reached, truncated) = reachesRoot(starts.values.flatten().filter { it in reaching }.toSortedSet(), reaching, root, options.backwardStates)
+    val toRoot = CostsToGoal(program, root, options.backwardStates)
+    var cleanToRoot: CostsToGoal? = null
     val paths = ArrayList<BranchPath>()
     var legTruncated = false
     for ((key, locations) in starts) {
-      if (locations.none { ValueState(it, emptyList()) in reached }) continue
-      val allow: (ValueState) -> Boolean = if (truncated) { s -> s.location in reaching } else { s -> s.copy(held = emptyList()) in reached }
-      var run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), allow = allow)
+      if (locations.none { toRoot.rest(ValueState(it, emptyList())) != null }) continue
+      var run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), rest = within(reaching, toRoot))
       if (run.exhausted) legTruncated = true
       var end = run.end ?: continue
       var detour = false
       if (passesStop(run.statesTo(end), locations, key, terminals, options)) {
-        run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), stop = { isStop(it, terminals, options) }, allow = allow, cleanOnly = true)
+        val clean = cleanToRoot ?: CostsToGoal(program, root, options.backwardStates, stop = { isStop(it, terminals, options) }, cleanOnly = true).also { cleanToRoot = it }
+        if (locations.none { clean.rest(ValueState(it, emptyList())) != null }) continue
+        run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), stop = { isStop(it, terminals, options) }, rest = within(reaching, clean), cleanOnly = true)
         if (run.exhausted) legTruncated = true
         end = run.end ?: continue
         detour = true
       }
       path(key, run, end, detour).takeIf { !detour || it.clean }?.let { paths += it }
     }
-    return BranchSearchResult(paths, truncated || legTruncated)
+    return BranchSearchResult(paths, toRoot.truncated || cleanToRoot?.truncated == true || legTruncated)
   }
 
-  /** The states, of those reachable from [starts] within [reaching], from which a state at [root] is reachable. */
-  private fun reachesRoot(starts: Set<String>, reaching: Set<String>, root: Set<String>, cap: Int): Pair<Set<ValueState>, Boolean> {
-    val index = HashMap<ValueState, Int>()
-    val states = ArrayList<ValueState>()
-    val successors = ArrayList<IntList>()
-    fun id(state: ValueState): Int = index.getOrPut(state) { states += state; successors += IntList(); states.size - 1 }
-    val queue = ArrayDeque<Int>()
-    for (location in starts) queue += id(ValueState(location, emptyList()))
-    var truncated = false
-    while (queue.isNotEmpty()) {
-      val i = queue.removeFirst()
-      val state = states[i]
-      if (state.location in root) continue
-      for (edge in program.valueEdges[state.location].orEmpty()) {
-        if (edge.to !in reaching) continue
-        // Which container a path holds changes its cost, never whether it may take an edge.
-        val target = program.next(state, edge)?.copy(held = emptyList()) ?: continue
-        val before = states.size
-        val j = id(target)
-        successors[i].add(j)
-        if (states.size > before) {
-          if (states.size > cap) {
-            truncated = true
-            queue.clear()
-            break
-          }
-          queue += j
-        }
-      }
-    }
-    val predecessorsOf = Array(states.size) { IntList() }
-    for (i in states.indices) for (k in 0 until successors[i].size) predecessorsOf[successors[i][k]].add(i)
-    val reach = BooleanArray(states.size)
-    val walk = ArrayDeque<Int>()
-    for (i in states.indices) if (states[i].location in root) { reach[i] = true; walk += i }
-    while (walk.isNotEmpty()) {
-      val j = walk.removeFirst()
-      for (k in 0 until predecessorsOf[j].size) {
-        val i = predecessorsOf[j][k]
-        if (!reach[i]) { reach[i] = true; walk += i }
-      }
-    }
-    return states.indices.filter { reach[it] }.mapTo(HashSet()) { states[it] } to truncated
-  }
-}
-
-private class IntList {
-  private var items = IntArray(4)
-  var size = 0
-    private set
-
-  fun add(x: Int) {
-    if (size == items.size) items = items.copyOf(size * 2)
-    items[size++] = x
-  }
-
-  operator fun get(i: Int) = items[i]
+  /** A truncated [costs] knows nothing of the states it did not settle; outside [reaching] none reach the root. */
+  private fun within(reaching: Set<String>, costs: CostsToGoal): (ValueState) -> PathCost? = { s -> if (s.location in reaching) costs.rest(s) else null }
 }
 
 /**

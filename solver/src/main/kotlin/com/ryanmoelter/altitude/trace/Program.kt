@@ -179,6 +179,8 @@ class Program(val facts: Facts, val derived: Derived) {
         edges.distinct().sortedWith(compareBy({ it.to }, { it.kind }, { it.at }, { it.ruleId }))
       }
 
+  val valueEdgesInto: Map<String, List<FlowFact>> by lazy { valueEdges.values.flatten().groupBy { it.to } }
+
   /** The values that meet at a location: its distinct sources over edges that move a value. */
   val fanIn: Map<String, Int> =
     valueEdges.values
@@ -446,9 +448,87 @@ class Program(val facts: Facts, val derived: Derived) {
    * only outer calls, and it keeps a recursion from making a list per number of rounds.
    */
   private fun enter(calls: List<String>, entry: String): List<String> {
-    val call = original(entry.removePrefix(ONE_OF))
-    val again = calls.indexOfLast { original(it.removePrefix(ONE_OF)) == call }
+    val call = entryKey(entry)
+    val again = calls.indexOfLast { entryKey(it) == call }
     return (calls.subList(again + 1, calls.size) + entry).takeLast(CALL_DEPTH)
+  }
+
+  private fun entryKey(entry: String): String = original(entry.removePrefix(ONE_OF))
+
+  /** Every entry a path's calls may hold, by [entryKey]. */
+  private val entriesByKey: Map<String, List<String>> by lazy {
+    val all = sortedSetOf<String>()
+    for ((location, entries) in callsEntered) {
+      all += entries
+      if (entries.size > 1) all += ONE_OF + location
+    }
+    all.groupBy(::entryKey)
+  }
+
+  /** The entries a return to the result of one of [returned] may pop. */
+  private val returnEntries = HashMap<List<String>, List<String>>()
+
+  private fun returnEntriesOf(returned: List<String>): List<String> =
+    returnEntries.getOrPut(returned) {
+      val inputs = returned.flatMap { call -> callInputs[call].orEmpty() }.filter { (callsEntered[it]?.size ?: 0) > 1 }
+      (returned + inputs.map { ONE_OF + it }).distinct().sorted()
+    }
+
+  private val callInputs: Map<String, List<String>> by lazy {
+    callsEntered.flatMap { (location, entries) -> entries.map { it to location } }.groupBy({ it.first }, { it.second })
+  }
+
+  /**
+   * The call lists a state may hold before [edge] for [callsAfter] to give one [after] admits, from
+   * a state with [projected] and [filled]. It may admit more lists than that, never fewer: a list
+   * longer than [depth] stands for every list that ends with its innermost [depth] calls.
+   */
+  fun callsBefore(edge: FlowFact, projected: String?, filled: String?, after: KnownCalls, depth: Int = CALL_DEPTH): List<KnownCalls> =
+    allCallsBefore(edge, projected, filled, after).mapTo(LinkedHashSet()) { if (it.calls.size > depth) KnownCalls(it.calls.takeLast(depth), exact = false) else it }.toList()
+
+  private fun allCallsBefore(edge: FlowFact, projected: String?, filled: String?, after: KnownCalls): List<KnownCalls> {
+    if (breaksProjection(edge, projected)) return emptyList()
+    val forgotten = if (after.admitsEmpty) listOf(KnownCalls.ANY) else emptyList()
+    if (edge.from.endsWith(ELEMENT)) {
+      if (cellAt(edge.from.removeSuffix(ELEMENT)) != null) return forgotten
+      val sameCall = if (edge.kind == HELD_BY) filled == edge.at else projected?.substringBefore(PROJECTED_IN) == edge.at
+      return if (sameCall) listOf(after) else forgotten
+    }
+    val origin = frame(edge.from) ?: return forgotten
+    val target = frame(edge.to)
+    when (edge.kind) {
+      "arg", "receiver", "invokeArg" -> {
+        val entries = callsEntered[edge.from]
+        if (target == null || entries == null) return forgotten
+        val entry = entries.singleOrNull() ?: (ONE_OF + edge.from)
+        if (entries.all { callers[it]?.let(::frame) == origin }) return entering(entry, after)
+        return if (after.admits(listOf(entry))) listOf(KnownCalls.ANY) else emptyList()
+      }
+      "return", "invokeReturn" -> {
+        val returned = callsByResult[edge.to].takeIf { edge.from.endsWith(RETURN) }
+        if (returned != null) {
+          val out = ArrayList<KnownCalls>()
+          if (after.admitsEmpty) out += KnownCalls(emptyList(), exact = true)
+          if (after.calls.size < CALL_DEPTH) for (entry in returnEntriesOf(returned)) out += KnownCalls(after.calls + entry, after.exact)
+          return out
+        }
+      }
+      "override", "summary" -> if (target != null) return listOf(after)
+    }
+    return if (target == origin || edge.to.endsWith(ELEMENT)) listOf(after) else forgotten
+  }
+
+  /** The call lists [enter] takes into one [after] admits. */
+  private fun entering(entry: String, after: KnownCalls): List<KnownCalls> {
+    val calls = after.calls
+    if (calls.isEmpty()) return if (after.exact) emptyList() else listOf(KnownCalls.ANY)
+    if (calls.last() != entry) return emptyList()
+    val outer = calls.dropLast(1)
+    val key = entryKey(entry)
+    if (outer.any { entryKey(it) == key }) return emptyList()
+    if (!after.exact || calls.size == CALL_DEPTH) return listOf(KnownCalls(outer, exact = false))
+    // A list that holds the call again loses it and everything outside it on entering.
+    return listOf(KnownCalls(outer, exact = true)) + entriesByKey[key].orEmpty().map { KnownCalls(listOf(it) + outer, exact = false) }
   }
 
   /**

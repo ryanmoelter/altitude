@@ -348,6 +348,47 @@ class BranchesTest {
     assertEquals(gotA.id, hops.last().to)
   }
 
+  private val callArgs = Terminals { mapOf(arg1.id to TerminalKey("entry", 1), arg2.id to TerminalKey("entry", 2))[it] }
+
+  @Test
+  fun aBackwardTreeLeavesOutATerminalWhosePathReturnsThroughAnotherCall() {
+    val tree = tree(callsProgram, Direction.BACKWARD, setOf(end1.id), callArgs)
+    assertEquals(listOf(arg1.id), tree.terminals.map { tree.nodes[it.node].state!!.location })
+    val costs = CostsToGoal(callsProgram, setOf(end1.id), 1000)
+    assertEquals(null, costs.rest(ValueState(arg2.id, emptyList())))
+    assertEquals(null, costs.rest(ValueState(inF.id, listOf(call2.id))))
+    assertEquals(PathCost(0, 0, 0, 0, 3), costs.rest(ValueState(inF.id, listOf(call1.id))))
+  }
+
+  @Test
+  fun eachBackwardTerminalsPathCostsWhatTraceFinds() {
+    for ((program, terminals, root) in listOf(Triple(callsProgram, callArgs, end1.id), Triple(boxProgram, boxTerminals, gotA.id), Triple(listProgram, callArgs, end1.id))) {
+      val tree = tree(program, Direction.BACKWARD, setOf(root), terminals)
+      assertTrue(tree.terminals.isNotEmpty())
+      for (terminal in tree.terminals) {
+        val start = terminal.path.states.first().location
+        val run = ValueSearch(program, TraceOptions().searchBudget).run(setOf(start), ValueGoal.Locations(setOf(root)))
+        assertEquals(run.best.getValue(run.end!!), terminal.path.cost)
+        assertEquals(run.paths.getValue(run.end!!), terminal.path.equalCost)
+      }
+    }
+  }
+
+  /** Every call list [Program.callsAfter] takes into a list a [KnownCalls] admits is one the lists [Program.callsBefore] gives admit. */
+  @Test
+  fun callsBeforeAdmitsEveryListThatLeadsIntoTheCallsAfter() {
+    for (program in listOf(callsProgram, listProgram, logProgram)) {
+      val entries = listOf(call1.id, call2.id, logCall1.id, logCall2.id)
+      val lists = listOf(emptyList<String>()) + entries.map { listOf(it) } + entries.flatMap { a -> entries.map { b -> listOf(a, b) } }
+      for (edge in program.valueEdges.values.flatten()) for (before in lists) {
+        val after = program.callsAfter(before, edge, null, null) ?: continue
+        for (known in listOf(KnownCalls(after, exact = true)) + after.indices.map { KnownCalls(after.drop(it), exact = false) } + KnownCalls.ANY) {
+          for (depth in 0..2) assertTrue(program.callsBefore(edge, null, null, known, depth).any { it.admits(before) }, "$edge from $before to $known")
+        }
+      }
+    }
+  }
+
   /** As [callsProgram], and `root` also reaches `p` directly, by an edge that keeps no calls. */
   private val shortcutProgram =
     Program(callsProgram.facts.copy(flows = callsProgram.facts.flows + flow(root.id, param.sym)), Derived())

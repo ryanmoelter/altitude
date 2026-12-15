@@ -21,6 +21,21 @@ data class ValueState(
   val held: List<String> = emptyList(),
 )
 
+/** The call lists a [ValueState] may hold: [calls] alone when [exact], else any list ending with them. */
+data class KnownCalls(val calls: List<String>, val exact: Boolean) {
+  val admitsEmpty: Boolean
+    get() = calls.isEmpty()
+
+  fun admits(list: List<String>): Boolean = if (exact) list == calls else endsWith(list, calls)
+
+  companion object {
+    val ANY = KnownCalls(emptyList(), exact = false)
+
+    private fun endsWith(list: List<String>, suffix: List<String>): Boolean =
+      list.size >= suffix.size && suffix.indices.all { list[list.size - suffix.size + it] == suffix[it] }
+  }
+}
+
 /**
  * Bounds what a search tells apart at one location by [ValueState.held]. A value put into many
  * containers that all flow through one shared function would otherwise copy everything after that
@@ -41,9 +56,17 @@ private class HeldLimit(private val limit: Int = HELD_LIMIT) {
 
 private const val HELD_LIMIT = 4
 
-/** [rank] is the order in which the search first reached [state]. */
-private data class Queued(val cost: PathCost, val rank: Int, val state: ValueState) : Comparable<Queued> {
-  override fun compareTo(other: Queued): Int = cost.compareTo(other.cost).let { if (it != 0) it else rank.compareTo(other.rank) }
+/**
+ * [rank] is the order in which the search first reached [state]. [bound] is [cost] plus an estimate
+ * of the rest; among equal bounds the cheaper state goes first, so every equal-cost path into a
+ * state is counted before the state is expanded.
+ */
+private data class Queued(val bound: PathCost, val cost: PathCost, val rank: Int, val state: ValueState) : Comparable<Queued> {
+  override fun compareTo(other: Queued): Int {
+    bound.compareTo(other.bound).let { if (it != 0) return it }
+    cost.compareTo(other.cost).let { if (it != 0) return it }
+    return rank.compareTo(other.rank)
+  }
 }
 
 /** What a value search ends on. */
@@ -60,10 +83,10 @@ sealed interface ValueGoal {
  * Edges are visited in sorted order and nothing iterates a hash table, so the result is the same on
  * every run. [stop] names locations the search settles but does not leave.
  *
- * A state is not expanded when an earlier settled state at the same location, with the same
- * projection and write, keeps only the innermost of its calls and containers. Fewer known calls
- * allow every return these allow, and fewer known containers never cost more, so the settled state
- * reaches everything this one does, for no more.
+ * A state is not expanded when a settled state at the same location, with the same projection and
+ * write, reached for no more, keeps only the innermost of its calls and containers. Fewer known
+ * calls allow every return these allow, and fewer known containers never cost more, so the settled
+ * state reaches everything this one does, for no more.
  */
 class ValueSearch(private val program: Program, private val budget: Int) {
   class Run internal constructor(val start: Set<String>) {
@@ -97,11 +120,13 @@ class ValueSearch(private val program: Program, private val budget: Int) {
   }
 
   /**
-   * [allow] prunes states known not to reach the goal. Leaving them out changes no path, since the
-   * order among the states kept is the same. [cleanOnly] leaves out states whose path has an
-   * any-instance read or a staged hop, through which no path is clean.
+   * [cleanOnly] leaves out states whose path has an any-instance read or a staged hop, through
+   * which no path is clean. [rest] estimates what a state's cheapest path on to the goal costs, or
+   * is null when it has none; it must never overestimate, nor drop by more than a hop costs from a
+   * state to the next. The search then finds a path of the same cost, though among equal-cost
+   * paths not always the same one.
    */
-  fun run(start: Set<String>, goal: ValueGoal, stop: (String) -> Boolean = { false }, allow: ((ValueState) -> Boolean)? = null, cleanOnly: Boolean = false): Run {
+  fun run(start: Set<String>, goal: ValueGoal, stop: (String) -> Boolean = { false }, rest: ((ValueState) -> PathCost?)? = null, cleanOnly: Boolean = false): Run {
     val run = Run(start)
     val goalLocations = (goal as? ValueGoal.Locations)?.locations
     val best = run.best
@@ -115,16 +140,16 @@ class ValueSearch(private val program: Program, private val budget: Int) {
       order[state] = order.size
       best[state] = PathCost.ZERO
       paths[state] = 1
-      queue += Queued(PathCost.ZERO, order.getValue(state), state)
+      queue += Queued(rest?.invoke(state) ?: PathCost.ZERO, PathCost.ZERO, order.getValue(state), state)
     }
     var end: ValueState? = null
     var steps = 0
     var reachedAtGoal: ValueState? = null
     val heldLimit = HeldLimit()
     search@ while (queue.isNotEmpty()) {
-      val (cost, _, current) = queue.poll()
+      val (_, cost, _, current) = queue.poll()
       if (cost != best[current] || current in settled) continue
-      if (coveredBySettled(current, settled)) continue
+      if (coveredBySettled(current, cost, settled, best)) continue
       settled.add(current)
       if (goalLocations != null && current.location in goalLocations) {
         end = current
@@ -134,17 +159,18 @@ class ValueSearch(private val program: Program, private val budget: Int) {
       for (edge in program.valueEdges[current.location].orEmpty()) {
         if (++steps > budget) break@search
         val target = program.next(current, edge)?.let(heldLimit::admit) ?: continue
-        if (target in settled || allow?.invoke(target) == false) continue
+        if (target in settled) continue
         val next = cost + program.hopCost(edge, current.projected, current.held)
         if (cleanOnly && (next.anyInstanceReads > 0 || next.stagedHops > 0)) continue
         val known = best[target]
         val comparison = if (known == null) -1 else next.compareTo(known)
         if (comparison < 0) {
+          val bound = if (rest == null) next else next + (rest(target) ?: continue)
           val rank = order.getOrPut(target) { order.size }
           best[target] = next
           paths[target] = paths.getValue(current)
           via[target] = current to edge
-          queue += Queued(next, rank, target)
+          queue += Queued(bound, next, rank, target)
           if (goalLocations != null && edge.to in goalLocations) {
             val held = reachedAtGoal
             if (held == null || next < best.getValue(held)) reachedAtGoal = target
@@ -160,11 +186,111 @@ class ValueSearch(private val program: Program, private val budget: Int) {
   }
 }
 
-private fun coveredBySettled(state: ValueState, settled: Set<ValueState>): Boolean {
+/**
+ * The cheapest cost from any state to one of [goal], from one search backward from the goal over
+ * reversed edges, for [ValueSearch.run] to steer by. Its states are a location, the projection and
+ * write of the edge into it, and the call lists a state may hold there, as [Program.callsBefore]
+ * gives them. They leave out [ValueState.held], so a cost counts no read of another caller's
+ * container and may be lower than the real one, never higher. [stop] and [cleanOnly] restrict the
+ * paths as they do in [ValueSearch.run]. A state knows at most the innermost [callDepth] calls of a
+ * list, which keeps a function's body from being searched once per call into it. Past [cap] states
+ * the search stops, and every state it did not settle gets the cost it stopped at.
+ */
+class CostsToGoal(
+  private val program: Program,
+  private val goal: Set<String>,
+  cap: Int,
+  private val stop: (String) -> Boolean = { false },
+  private val cleanOnly: Boolean = false,
+  private val callDepth: Int = REVERSE_CALL_DEPTH,
+) {
+  private data class Back(val location: String, val projected: String?, val filled: String?, val calls: KnownCalls)
+
+  private class Queued(val cost: PathCost, val rank: Int, val state: Back) : Comparable<Queued> {
+    override fun compareTo(other: Queued): Int = cost.compareTo(other.cost).let { if (it != 0) it else rank.compareTo(other.rank) }
+  }
+
+  private val settled = HashMap<Back, PathCost>()
+  private val arrivals = HashMap<String, List<Pair<String?, String?>>>()
+  private var stoppedAt: PathCost? = null
+
+  var states = 0
+    private set
+
+  val truncated: Boolean
+    get() = stoppedAt != null
+
+  init {
+    val best = HashMap<Back, PathCost>()
+    val queue = PriorityQueue<Queued>()
+    var pushed = 0
+    fun push(state: Back, cost: PathCost) {
+      val known = best[state]
+      if (known != null && known <= cost) return
+      best[state] = cost
+      queue += Queued(cost, pushed++, state)
+    }
+    for (location in goal.sorted()) for ((projected, filled) in arrivalsAt(location)) push(Back(location, projected, filled, KnownCalls.ANY), PathCost.ZERO)
+    while (queue.isNotEmpty()) {
+      val queued = queue.poll()
+      val state = queued.state
+      val cost = queued.cost
+      if (best[state] != cost || cheapest(state.location, state.projected, state.filled, state.calls) != null) continue
+      if (++states > cap) {
+        stoppedAt = cost
+        break
+      }
+      settled[state] = cost
+      if (state.location !in goal && stop(state.location)) continue
+      for (edge in program.valueEdgesInto[state.location].orEmpty()) {
+        if (program.projects(edge) != state.projected || program.fills(edge) != state.filled) continue
+        for ((projected, filled) in arrivalsAt(edge.from)) {
+          val hop = program.hopCost(edge, projected)
+          if (cleanOnly && (hop.anyInstanceReads > 0 || hop.stagedHops > 0)) continue
+          for (calls in program.callsBefore(edge, projected, filled, state.calls, callDepth)) push(Back(edge.from, projected, filled, calls), cost + hop)
+        }
+      }
+    }
+  }
+
+  /** The projections and writes a state at [location] may have: those of the edges into it, and none. */
+  private fun arrivalsAt(location: String): List<Pair<String?, String?>> =
+    arrivals.getOrPut(location) {
+      (listOf<Pair<String?, String?>>(null to null) + program.valueEdgesInto[location].orEmpty().map { program.projects(it) to program.fills(it) }).distinct()
+    }
+
+  /** What the cheapest path from [state] to the goal costs at least, or null when there is none. */
+  fun rest(state: ValueState): PathCost? = cheapest(state.location, state.projected, state.filled, KnownCalls(state.calls, exact = true)) ?: stoppedAt
+
+  /**
+   * The cheapest settled state that holds [known]'s lists or lists of only their innermost calls.
+   * A state that knows fewer calls reaches the goal for no more, so its cost bounds this one's, and
+   * its own search back covers what this one's would. An exactly empty list is the exception: no
+   * edge enters a call into it, so it bounds only itself.
+   */
+  private fun cheapest(location: String, projected: String?, filled: String?, known: KnownCalls): PathCost? {
+    val calls = known.calls
+    var out: PathCost? = null
+    for (i in 0..calls.size) {
+      val inner = calls.subList(i, calls.size)
+      for (exact in listOf(false, true)) {
+        if (exact && inner.isEmpty() && (calls.isNotEmpty() || !known.exact)) continue
+        val cost = settled[Back(location, projected, filled, KnownCalls(inner, exact))] ?: continue
+        if (out == null || cost < out) out = cost
+      }
+    }
+    return out
+  }
+}
+
+private const val REVERSE_CALL_DEPTH = 1
+
+private fun coveredBySettled(state: ValueState, cost: PathCost, settled: Set<ValueState>, best: Map<ValueState, PathCost>): Boolean {
   for (i in 0..state.calls.size) for (j in 0..state.held.size) {
     if (i == 0 && j == 0) continue
     val wider = state.copy(calls = state.calls.subList(i, state.calls.size), held = state.held.subList(j, state.held.size))
-    if (wider in settled) return true
+    // A search guided by an estimate can settle the wider state at a higher cost.
+    if (wider in settled && best.getValue(wider) <= cost) return true
   }
   return false
 }
