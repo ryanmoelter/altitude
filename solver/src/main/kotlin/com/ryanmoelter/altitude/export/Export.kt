@@ -41,7 +41,7 @@ private fun toJson(value: Any?): JsonElement =
   }
 
 /** Bump when the exporter's output changes for the same facts and options. */
-const val EXPORTER_VERSION = "4.2"
+const val EXPORTER_VERSION = "4.3"
 
 /**
  * One id for the files of one export run: a hash of the facts' bytes, [EXPORTER_VERSION] and the

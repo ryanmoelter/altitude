@@ -426,7 +426,7 @@ class Program(val facts: Facts, val derived: Derived) {
         if (target == null || entries == null) return emptyList()
         // An implicit `this` passed from inside a lambda leaves the run that `this` belongs to.
         val known = if (entries.all { callers[it]?.let(::frame) == origin }) calls else emptyList()
-        return (known + (entries.singleOrNull() ?: (ONE_OF + edge.from))).takeLast(CALL_DEPTH)
+        return enter(known, entries.singleOrNull() ?: (ONE_OF + edge.from))
       }
       "return", "invokeReturn" -> {
         val returned = callsByResult[edge.to].takeIf { edge.from.endsWith(RETURN) }
@@ -438,6 +438,17 @@ class Program(val facts: Facts, val derived: Derived) {
       "override", "summary" -> if (target != null) return calls
     }
     return if (target == origin || edge.to.endsWith(ELEMENT)) calls else emptyList()
+  }
+
+  /**
+   * [calls] after entering [entry]. A recursive entry, one whose call or a copy of it is already
+   * on the list, drops that call and everything outside it: like the depth limit, this forgets
+   * only outer calls, and it keeps a recursion from making a list per number of rounds.
+   */
+  private fun enter(calls: List<String>, entry: String): List<String> {
+    val call = original(entry.removePrefix(ONE_OF))
+    val again = calls.indexOfLast { original(it.removePrefix(ONE_OF)) == call }
+    return (calls.subList(again + 1, calls.size) + entry).takeLast(CALL_DEPTH)
   }
 
   /**

@@ -1,6 +1,8 @@
 package com.ryanmoelter.altitude.trace
 
 import com.ryanmoelter.altitude.facts.AnnotationFact
+import com.ryanmoelter.altitude.facts.ArgFact
+import com.ryanmoelter.altitude.facts.CallFact
 import com.ryanmoelter.altitude.facts.CellFact
 import com.ryanmoelter.altitude.facts.DeclFact
 import com.ryanmoelter.altitude.facts.Derived
@@ -92,6 +94,30 @@ class ProgramTest {
     assertNull(program.callsAfter(emptyList(), inOtherCopy, projected))
     // The copy has no edge to the caller's node, so the call sends the contents there.
     assertNotNull(program.callsAfter(emptyList(), callerOnly, projected))
+  }
+
+  @Test
+  fun aRecursiveCallForgetsTheCallsOutsideItsEarlierEntry() {
+    val recurse = function("recurse")
+    val param = DeclFact("${recurse.sym}#p", "param", "p", recurse.sym, FILE, "1:9-1:10", index = 0)
+    val argument = node(2, "localRef", recurse)
+    val call = CallFact("$FILE:2:1-2:9:call", recurse.sym, recurse.sym, "static", targetInSource = true)
+    val program =
+      Program(
+        Facts(
+          files = listOf(FileFact(FILE, ":", generated = false)),
+          decls = listOf(recurse, param),
+          nodes = listOf(argument),
+          calls = listOf(call),
+          args = listOf(ArgFact(call.id, param.sym, 0, argument.id, "positional")),
+        ),
+        Derived(),
+      )
+    val entry = FlowFact(argument.id, param.sym, "arg", call.id)
+    val outer = "$FILE:9:1-9:9:call"
+    assertEquals(listOf(outer, call.id), program.callsAfter(listOf(outer), entry, null))
+    assertEquals(listOf(call.id), program.callsAfter(listOf(outer, call.id), entry, null))
+    assertEquals(listOf(call.id), program.callsAfter(listOf(outer, call.id + "~1"), entry, null), "a copy of the call is the same call")
   }
 
   @Test
