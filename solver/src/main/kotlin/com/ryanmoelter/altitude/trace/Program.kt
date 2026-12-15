@@ -212,7 +212,9 @@ class Program(val facts: Facts, val derived: Derived) {
   /** The edges that leave [location], each with what a search needs to know about it worked out once. */
   fun steps(location: String): List<Step> = steps.getOrPut(location) { valueEdges[location].orEmpty().map(::Step) }
 
-  private fun stepOf(edge: FlowFact): Step = steps(edge.from).firstOrNull { it.edge == edge } ?: Step(edge)
+  private val stepsByEdge = HashMap<FlowFact, Step>()
+
+  private fun stepOf(edge: FlowFact): Step = stepsByEdge.getOrPut(edge) { steps(edge.from).firstOrNull { it.edge == edge } ?: Step(edge) }
 
   /** An edge with everything [next] and [hopCost] know about it before they see a state. */
   inner class Step(val edge: FlowFact) {
