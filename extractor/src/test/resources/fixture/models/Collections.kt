@@ -52,3 +52,12 @@ fun concatenated(early: Item, late: Item) {
   val both = listOf(early) + listOf(late)
   sink(both.first())
 }
+
+object Caches {
+  object Users : ArrayList<Item>()
+}
+
+fun cached(user: Item) {
+  Caches.Users += user
+  sink(Caches.Users.first())
+}

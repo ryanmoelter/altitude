@@ -29,8 +29,10 @@ internal class Elementless(facts: Facts, private val decls: Map<String, DeclFact
   fun holdsNone(root: String): Boolean {
     val id = withoutContext(root)
     if (id.endsWith(THIS_SUFFIX)) {
-      val owner = decls[id.removeSuffix(THIS_SUFFIX)]?.owner ?: return false
-      return withSubclasses(owner)
+      val holder = id.removeSuffix(THIS_SUFFIX)
+      val decl = decls[holder] ?: return false
+      // A singleton named as a value and `this@C` name the class itself; a member's `this` names its owner.
+      return withSubclasses(if (decl.kind in CLASS_KINDS) holder else decl.owner ?: return false)
     }
     val node = nodes[id] ?: return false
     val target = node.target

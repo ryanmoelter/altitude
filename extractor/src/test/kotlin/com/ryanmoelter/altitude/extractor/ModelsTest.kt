@@ -139,6 +139,13 @@ class ModelsTest {
     assertFalse(slotted(created(44, "callResult")), "a String is not a container")
   }
 
+  @Test
+  fun aSingletonNamedAsAValueHoldsElementsByItsOwnSupertypes() {
+    val users = named("object", "Users") + "#<this>"
+    assertTrue(derived.flows.any { it.kind == "contentOf" && it.to == "$users#<elem>" })
+    assertTrue(reaches(param("user"), "$users#<elem>"))
+  }
+
   // Flow operators, StateFlow and SharedFlow
 
   @Test
