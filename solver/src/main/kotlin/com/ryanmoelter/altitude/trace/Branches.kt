@@ -107,7 +107,7 @@ class BranchSearch(private val program: Program) {
     blocked -= seen
     var exhausted = run.exhausted
     if (blocked.isNotEmpty()) {
-      val detour = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) })
+      val detour = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) }, cleanOnly = true)
       exhausted = exhausted || detour.exhausted
       for (state in detour.settled) {
         val key = terminals.classify(state.location)?.takeIf { it in blocked } ?: continue
@@ -175,7 +175,7 @@ class BranchSearch(private val program: Program) {
       var end = run.end ?: continue
       var detour = false
       if (passesStop(run.statesTo(end), locations, key, terminals, options)) {
-        run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), stop = { isStop(it, terminals, options) }, allow = allow)
+        run = ValueSearch(program, options.legSteps).run(locations, ValueGoal.Locations(root), stop = { isStop(it, terminals, options) }, allow = allow, cleanOnly = true)
         if (run.exhausted) legTruncated = true
         end = run.end ?: continue
         detour = true

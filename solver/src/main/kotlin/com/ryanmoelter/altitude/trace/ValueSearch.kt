@@ -98,9 +98,10 @@ class ValueSearch(private val program: Program, private val budget: Int) {
 
   /**
    * [allow] prunes states known not to reach the goal. Leaving them out changes no path, since the
-   * order among the states kept is the same.
+   * order among the states kept is the same. [cleanOnly] leaves out states whose path has an
+   * any-instance read or a staged hop, through which no path is clean.
    */
-  fun run(start: Set<String>, goal: ValueGoal, stop: (String) -> Boolean = { false }, allow: ((ValueState) -> Boolean)? = null): Run {
+  fun run(start: Set<String>, goal: ValueGoal, stop: (String) -> Boolean = { false }, allow: ((ValueState) -> Boolean)? = null, cleanOnly: Boolean = false): Run {
     val run = Run(start)
     val goalLocations = (goal as? ValueGoal.Locations)?.locations
     val best = run.best
@@ -135,6 +136,7 @@ class ValueSearch(private val program: Program, private val budget: Int) {
         val target = program.next(current, edge)?.let(heldLimit::admit) ?: continue
         if (target in settled || allow?.invoke(target) == false) continue
         val next = cost + program.hopCost(edge, current.projected, current.held)
+        if (cleanOnly && (next.anyInstanceReads > 0 || next.stagedHops > 0)) continue
         val known = best[target]
         val comparison = if (known == null) -1 else next.compareTo(known)
         if (comparison < 0) {

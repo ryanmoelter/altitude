@@ -361,6 +361,15 @@ class BranchesTest {
   }
 
   @Test
+  fun aCleanOnlySearchSettlesNoStateBehindAGuess() {
+    val all = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything)
+    val clean = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything, cleanOnly = true)
+    assertTrue(onlyIn2.id in all.settled.map { it.location })
+    assertFalse(onlyIn2.id in clean.settled.map { it.location })
+    assertEquals(all.best.filterKeys { it.location == logged.id }.values.min(), clean.best.filterKeys { it.location == logged.id }.values.min())
+  }
+
+  @Test
   fun treesAreTheSameOnEveryRun() {
     fun render(t: BranchTree) =
       t.points.map { "${it.kind} ${t.nodes[it.node].state?.location}" } + t.segments.map { "${it.a}-${it.b} ${it.hops}" } + t.terminals.map { "${it.path.key} ${it.segments}" }
