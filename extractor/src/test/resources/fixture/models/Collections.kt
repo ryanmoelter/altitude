@@ -47,3 +47,8 @@ fun shelved(stocked: Item, packed: Item) {
   val list = shelf as List<Item>
   sink(list.first())
 }
+
+fun concatenated(early: Item, late: Item) {
+  val both = listOf(early) + listOf(late)
+  sink(both.first())
+}

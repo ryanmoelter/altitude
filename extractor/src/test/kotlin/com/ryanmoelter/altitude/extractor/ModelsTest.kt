@@ -117,6 +117,19 @@ class ModelsTest {
   }
 
   @Test
+  fun aCollectionAddedToAListJoinsWithItsContentsOnly() {
+    fun result(line: Int, callee: String) = facts.calls.single { it.id.startsWith("models/Collections.kt:$line:") && callee in it.target }.result!!
+    fun joins(from: String, to: String) = derived.flows.any { it.kind == "summary" && it.from == from && it.to == to }
+    val flat = result(27, "mutableListOf") + "#<elem>"
+    assertTrue(joins(result(28, "listOf") + "#<elem>", flat))
+    assertFalse(joins(result(28, "listOf"), flat), "+= of a list adds its elements, not the list")
+    val both = result(52, "kotlin/collections/plus") + "#<elem>"
+    val late = facts.calls.filter { it.id.startsWith("models/Collections.kt:52:") && "listOf" in it.target }.maxBy { it.id }.result!!
+    assertTrue(joins("$late#<elem>", both))
+    assertFalse(joins(late, both), "+ of a list adds its elements, not the list")
+  }
+
+  @Test
   fun anObjectWhoseTypeHoldsNoElementsGetsNoElementSlot() {
     fun created(line: Int, kind: String) = facts.nodes.single { it.id.startsWith("models/Collections.kt:$line:") && it.kind == kind }.id
     fun slotted(root: String) = derived.flows.any { it.kind == "contentOf" && it.to == root + "#<elem>" }
