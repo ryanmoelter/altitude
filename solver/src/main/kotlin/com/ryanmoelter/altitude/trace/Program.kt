@@ -285,7 +285,14 @@ class Program(val facts: Facts, val derived: Derived) {
       return readsElsewhere
     }
 
-    private fun breaksProjection(projected: String?): Boolean {
+    /**
+     * Whether the edge cannot follow a step into a container's contents at [projected]. Going back
+     * up to the container would claim the value is in every container stored where that one was.
+     * Leaving through the same call into another copy of it returns to a call the path never made:
+     * that is an edge whose target the copy the path is in has too. A target only other code has,
+     * such as a lambda the caller passed to a copied wrapper, is where the call really sends it.
+     */
+    internal fun breaksProjection(projected: String?): Boolean {
       if (projected == null) return false
       if (heldBy) return true
       if (!projected.startsWith(projectedHere)) return false
@@ -344,24 +351,6 @@ class Program(val facts: Facts, val derived: Derived) {
   /** The call at which the edge writes into a container's contents, or null when it does not. */
   fun fills(edge: FlowFact): String? =
     if (edge.kind != "contentOf" && edge.kind != HELD_BY && edge.to.endsWith(ELEMENT)) edge.at else null
-
-  /**
-   * Whether the edge cannot follow a step into a container's contents at [projected]. Going back
-   * up to the container would claim the value is in every container stored where that one was.
-   * Leaving through the same call into another copy of it returns to a call the path never made:
-   * that is an edge whose target the copy the path is in has too. A target only other code has,
-   * such as a lambda the caller passed to a copied wrapper, is where the call really sends it.
-   */
-  private fun breaksProjection(edge: FlowFact, projected: String?): Boolean {
-    if (projected == null) return false
-    if (edge.kind == HELD_BY) return true
-    val marks = projected.substringAfter(PROJECTED_IN)
-    if (edge.at != projected.substringBefore(PROJECTED_IN) || contextKey(edge.to) == marks) return false
-    val target = original(edge.to)
-    return valueEdges[edge.from].orEmpty().any {
-      it.kind == edge.kind && it.at == edge.at && contextKey(it.to) == marks && original(it.to) == target
-    }
-  }
 
   /** The member or top-level declaration a location belongs to. */
   private fun home(location: String): String? {
@@ -489,35 +478,7 @@ class Program(val facts: Facts, val derived: Derived) {
    * be in this run only when read at the call that stepped into them, or held by the container
    * the same call made.
    */
-  fun callsAfter(calls: List<String>, edge: FlowFact, projected: String?, filled: String? = null): List<String>? {
-    if (breaksProjection(edge, projected)) return null
-    if (edge.from.endsWith(ELEMENT)) {
-      if (cellAt(edge.from.removeSuffix(ELEMENT)) != null) return emptyList()
-      val sameCall = if (edge.kind == HELD_BY) filled == edge.at else projected?.substringBefore(PROJECTED_IN) == edge.at
-      return if (sameCall) calls else emptyList()
-    }
-    val origin = frame(edge.from) ?: return emptyList()
-    val target = frame(edge.to)
-    when (edge.kind) {
-      "arg", "receiver", "invokeArg" -> {
-        // A bound reference's receiver enters no call here; the function runs when it is invoked.
-        val entries = callsEntered[edge.from]
-        if (target == null || entries == null) return emptyList()
-        // An implicit `this` passed from inside a lambda leaves the run that `this` belongs to.
-        val known = if (entries.all { callers[it]?.let(::frame) == origin }) calls else emptyList()
-        return enter(known, entries.singleOrNull() ?: (ONE_OF + edge.from))
-      }
-      "return", "invokeReturn" -> {
-        val returned = callsByResult[edge.to].takeIf { edge.from.endsWith(RETURN) }
-        if (returned != null) {
-          val innermost = calls.lastOrNull() ?: return calls
-          return if (returned.any { entered(innermost, it) }) calls.dropLast(1) else null
-        }
-      }
-      "override", "summary" -> if (target != null) return calls
-    }
-    return if (target == origin || edge.to.endsWith(ELEMENT)) calls else emptyList()
-  }
+  fun callsAfter(calls: List<String>, edge: FlowFact, projected: String?, filled: String? = null): List<String>? = stepOf(edge).callsAfter(calls, projected, filled)
 
   /**
    * [calls] after entering [entry]. A recursive entry, one whose call or a copy of it is already
@@ -564,7 +525,7 @@ class Program(val facts: Facts, val derived: Derived) {
     allCallsBefore(edge, projected, filled, after).mapTo(LinkedHashSet()) { if (it.calls.size > depth) KnownCalls(it.calls.takeLast(depth), exact = false) else it }.toList()
 
   private fun allCallsBefore(edge: FlowFact, projected: String?, filled: String?, after: KnownCalls): List<KnownCalls> {
-    if (breaksProjection(edge, projected)) return emptyList()
+    if (stepOf(edge).breaksProjection(projected)) return emptyList()
     val forgotten = if (after.admitsEmpty) listOf(KnownCalls.ANY) else emptyList()
     if (edge.from.endsWith(ELEMENT)) {
       if (cellAt(edge.from.removeSuffix(ELEMENT)) != null) return forgotten

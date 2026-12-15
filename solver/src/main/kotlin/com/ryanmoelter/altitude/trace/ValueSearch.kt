@@ -20,7 +20,7 @@ data class ValueState(
   val filled: String? = null,
   val held: List<String> = emptyList(),
 ) {
-  // A search hashes each state several times, and hashing its lists dominated the search.
+  // A search looks each state up several times; caching the hash saves rehashing its lists.
   private val hash = (((location.hashCode() * 31 + calls.hashCode()) * 31 + projected.hashCode()) * 31 + filled.hashCode()) * 31 + held.hashCode()
 
   override fun hashCode(): Int = hash
