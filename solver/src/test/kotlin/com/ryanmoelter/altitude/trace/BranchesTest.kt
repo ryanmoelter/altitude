@@ -348,6 +348,18 @@ class BranchesTest {
     assertEquals(gotA.id, hops.last().to)
   }
 
+  /** As [callsProgram], and `root` also reaches `p` directly, by an edge that keeps no calls. */
+  private val shortcutProgram =
+    Program(callsProgram.facts.copy(flows = callsProgram.facts.flows + flow(root.id, param.sym)), Derived())
+
+  @Test
+  fun aStateThatKnowsMoreCallsThanOneAlreadySettledIsNotExpanded() {
+    val run = ValueSearch(shortcutProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Everything)
+    assertEquals(listOf(emptyList<String>()), run.settled.filter { it.location == param.sym }.map { it.calls })
+    val tree = tree(shortcutProgram, Direction.FORWARD, setOf(root.id), callsTerminals)
+    assertEquals(listOf(end1.id, end2.id), tree.terminals.map { tree.nodes[it.node].state!!.location })
+  }
+
   @Test
   fun treesAreTheSameOnEveryRun() {
     fun render(t: BranchTree) =

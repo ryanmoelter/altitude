@@ -59,6 +59,11 @@ sealed interface ValueGoal {
  * The search of `trace --value`: cheapest first, and among equal costs the state reached first.
  * Edges are visited in sorted order and nothing iterates a hash table, so the result is the same on
  * every run. [stop] names locations the search settles but does not leave.
+ *
+ * A state is not expanded when an earlier settled state at the same location, with the same
+ * projection and write, keeps only the innermost of its calls and containers. Fewer known calls
+ * allow every return these allow, and fewer known containers never cost more, so the settled state
+ * reaches everything this one does, for no more.
  */
 class ValueSearch(private val program: Program, private val budget: Int) {
   class Run internal constructor(val start: Set<String>) {
@@ -117,7 +122,9 @@ class ValueSearch(private val program: Program, private val budget: Int) {
     val heldLimit = HeldLimit()
     search@ while (queue.isNotEmpty()) {
       val (cost, _, current) = queue.poll()
-      if (cost != best[current] || !settled.add(current)) continue
+      if (cost != best[current] || current in settled) continue
+      if (coveredBySettled(current, settled)) continue
+      settled.add(current)
       if (goalLocations != null && current.location in goalLocations) {
         end = current
         break
@@ -149,4 +156,13 @@ class ValueSearch(private val program: Program, private val budget: Int) {
     run.end = if (run.exhausted) reachedAtGoal else end
     return run
   }
+}
+
+private fun coveredBySettled(state: ValueState, settled: Set<ValueState>): Boolean {
+  for (i in 0..state.calls.size) for (j in 0..state.held.size) {
+    if (i == 0 && j == 0) continue
+    val wider = state.copy(calls = state.calls.subList(i, state.calls.size), held = state.held.subList(j, state.held.size))
+    if (wider in settled) return true
+  }
+  return false
 }
