@@ -73,7 +73,7 @@ class BranchSearchResult(val paths: List<BranchPath>, val truncated: Boolean)
  * it, so it finds the cost `trace` would, without first settling everything cheaper; among paths of
  * equal cost it may take another than `trace` prints.
  */
-class BranchSearch(private val program: Program) {
+class BranchSearch(private val program: Program, private val forwardCandidates: Terminals? = null) {
   private val predecessors: Map<String, List<String>> by lazy {
     val out = HashMap<String, MutableList<String>>()
     for (edges in program.valueEdges.values) for (edge in edges) out.getOrPut(edge.to) { ArrayList() } += edge.from
@@ -82,11 +82,108 @@ class BranchSearch(private val program: Program) {
 
   fun search(direction: Direction, root: Set<String>, terminals: Terminals, options: BranchOptions): BranchSearchResult =
     when (direction) {
-      Direction.FORWARD -> forward(root, terminals, options)
+      Direction.FORWARD -> if (forwardCandidates != null) forwardBySummaries(root, terminals, options, forwardCandidates) else forward(root, terminals, options)
       Direction.BACKWARD -> backward(root, terminals, options)
     }
 
+  private val facts by lazy { FactTable(program) }
+  private val mainSummaries = HashMap<Terminals, Summaries>()
+  private val detourSummaries = HashMap<Pair<Terminals, Set<String>>, Summaries>()
+  var fallbacks = 0
+    private set
+  val debugBlocked = HashMap<TerminalKey, BranchPath>()
+
+  private fun forwardBySummaries(root: Set<String>, terminals: Terminals, options: BranchOptions, candidates: Terminals): BranchSearchResult {
+    val noted = { location: String -> candidates.classify(location) != null }
+    val main = mainSummaries.getOrPut(candidates) { Summaries(facts, null, cleanOnly = false, visit = noted) }
+    debugBlocked.clear()
+    val t0 = System.nanoTime()
+    val run = SummaryRun(main, root, null).run()
+    val t1 = System.nanoTime()
+    var tKeys = 0L
+    var nPaths = 0
+    val seen = root.mapNotNullTo(HashSet()) { terminals.classify(it) }
+    val paths = ArrayList<BranchPath>()
+    val blocked = HashSet<TerminalKey>()
+    val keyed = byKey(run, terminals, noted, root)
+    tKeys = System.nanoTime() - t1
+    for ((key, arrivals) in keyed) {
+      if (key in seen) continue
+      for (arrival in arrivals) {
+        nPaths++
+        val path = summarizedPath(key, run, arrival, arrivals, detour = false)
+        when (passes(path.states, root, key, terminals, options)) {
+          Passes.NOTHING -> paths += path
+          Passes.SAME_REF -> continue
+          Passes.STOP -> {
+            blocked += key
+            if (System.getProperty("altitude.summaryDebug") == "true") debugBlocked[key] = path
+          }
+        }
+        break
+      }
+    }
+    val t2 = System.nanoTime()
+    var detourNodes = 0
+    if (blocked.isNotEmpty()) {
+      val superset = { location: String -> isStop(location, candidates, options) }
+      val shared = detourSummaries.getOrPut(candidates to options.stops) { Summaries(facts, superset, cleanOnly = true, visit = noted) }
+      val detour = SummaryRun(shared, root) { isStop(it, terminals, options) }.run()
+      detourNodes = detour.nodes.size
+      if (detour.needsFallback) {
+        fallbacks++
+        val old = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) }, cleanOnly = true)
+        for (state in old.settled) {
+          val key = terminals.classify(state.location)?.takeIf { it in blocked } ?: continue
+          blocked -= key
+          path(key, old, state, detour = true).takeIf { it.clean }?.let { paths += it }
+        }
+      } else {
+        for ((key, arrivals) in byKey(detour, terminals, noted, root)) {
+          if (key !in blocked) continue
+          summarizedPath(key, detour, arrivals.first(), arrivals, detour = true).takeIf { it.clean }?.let { paths += it }
+        }
+      }
+    }
+    if (System.getProperty("altitude.summaryDebug") == "true") {
+      val t3 = System.nanoTime()
+      System.err.println("TIMES run=${(t1 - t0) / 1_000_000} nodes=${run.nodes.size} keys=${tKeys / 1_000_000} paths=${(t2 - t1 - tKeys) / 1_000_000} nPaths=$nPaths detour=${(t3 - t2) / 1_000_000} detourNodes=$detourNodes blocked=${blocked.size} mainItems=${main.itemCount} facts=${facts.facts.size}")
+    }
+    return BranchSearchResult(paths.sortedBy { it.key }, false)
+  }
+
+  /** Each terminal's arrivals, cheapest first. */
+  private fun byKey(run: SummaryRun, terminals: Terminals, noted: (String) -> Boolean, root: Set<String>): Map<TerminalKey, List<SummaryRun.Arrival>> {
+    val out = HashMap<TerminalKey, MutableList<SummaryRun.Arrival>>()
+    val keys = HashMap<String, TerminalKey?>()
+    for (arrival in run.arrivals(noted)) {
+      val location = facts.location(arrival.fact)
+      if (location in root) continue
+      val key = keys.getOrPut(location) { terminals.classify(location) } ?: continue
+      if (run.covered(arrival)) continue
+      out.getOrPut(key) { ArrayList() } += arrival
+    }
+    val order = compareBy<SummaryRun.Arrival>({ it.cost }, { it.order })
+    return out.mapValues { (_, list) -> list.sortedWith(order) }
+  }
+
+  /** [arrival]'s path; it counts every equal-cost path into the same fact. */
+  private fun summarizedPath(key: TerminalKey, run: SummaryRun, arrival: SummaryRun.Arrival, arrivals: List<SummaryRun.Arrival>, detour: Boolean): BranchPath {
+    val found = run.path(arrival)
+    val hops = found.hops
+    val (states, cost) = checkNotNull(replay(program, found.start, hops, facts.held)) { "a summarized path does not replay" }
+    check(cost == arrival.cost) { "a summarized path replays at $cost, not ${arrival.cost}" }
+    var count = 0L
+    for (other in arrivals) if (other.fact == arrival.fact && other.cost == arrival.cost) count = minOf(count + other.count, PATH_COUNT_CAP)
+    return BranchPath(
+      key, states, hops, cost, count, detour,
+      fieldMismatch = program.fieldMismatches(hops).any { it != null },
+      unmatchedReturn = program.unmatchedReturns(hops, states).isNotEmpty(),
+    )
+  }
+
   private fun forward(root: Set<String>, terminals: Terminals, options: BranchOptions): BranchSearchResult {
+    debugBlocked.clear()
     val seen = root.mapNotNullTo(HashSet()) { terminals.classify(it) }
     val undecided = keepable(root, terminals, options)?.let { it - seen }?.toMutableSet()
     val paths = ArrayList<BranchPath>()
@@ -106,6 +203,7 @@ class BranchSearch(private val program: Program) {
             Passes.STOP -> {
               blocked += key
               undecided?.remove(key)
+              if (System.getProperty("altitude.summaryDebug") == "true") debugBlocked[key] = path(key, search, state, detour = false)
             }
           }
         }

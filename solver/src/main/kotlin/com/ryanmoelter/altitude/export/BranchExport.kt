@@ -102,7 +102,7 @@ class BranchContext(
 ) {
   private val cellIndex: Map<String, Int> = cellFacts.withIndex().associate { it.value.id to it.index }
   private val runner = TraceRunner(program, units, members, cellIndex)
-  private val search = BranchSearch(program)
+  val search = BranchSearch(program, if (System.getProperty("altitude.summaries") == "true") Terminals { forward(it, emptySet()) } else null)
   private val callsById = facts.calls.associateBy { it.id }
   private val argsByCall = facts.args.groupBy({ it.call }, { it.node })
 

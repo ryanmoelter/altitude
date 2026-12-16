@@ -63,7 +63,7 @@ private class HeldLimit(private val limit: Int = HELD_LIMIT) {
   }
 }
 
-private const val HELD_LIMIT = 4
+internal const val HELD_LIMIT = 4
 
 /**
  * [rank] is the order in which the search first reached [state]. [bound] is [cost] plus an estimate

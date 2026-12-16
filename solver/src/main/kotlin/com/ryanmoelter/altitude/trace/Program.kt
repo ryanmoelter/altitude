@@ -302,29 +302,68 @@ class Program(val facts: Facts, val derived: Derived) {
       return toMarks != marks && marks in sameTargetMarks
     }
 
-    fun callsAfter(calls: List<String>, projected: String?, filled: String?): List<String>? {
-      if (breaksProjection(projected)) return null
-      if (fromElement) {
-        if (fromCell) return emptyList()
-        val sameCall = if (heldBy) filled == edge.at else projected?.substringBefore(PROJECTED_IN) == edge.at
-        return if (sameCall) calls else emptyList()
+    fun callsAfter(calls: List<String>, projected: String?, filled: String?): List<String>? =
+      when (callMove(projected, filled)) {
+        CallMove.BLOCK -> null
+        CallMove.FORGET -> emptyList()
+        CallMove.KEEP -> calls
+        CallMove.ENTER -> enter(calls, entry!!)
+        CallMove.ENTER_FRESH -> enter(emptyList(), entry!!)
+        CallMove.RETURN -> {
+          val innermost = calls.lastOrNull()
+          if (innermost == null) calls else if (returnsFrom(innermost)) calls.dropLast(1) else null
+        }
       }
-      if (origin == null) return emptyList()
+
+    internal fun callMove(projected: String?, filled: String?): CallMove {
+      if (breaksProjection(projected)) return CallMove.BLOCK
+      if (fromElement) {
+        if (fromCell) return CallMove.FORGET
+        val sameCall = if (heldBy) filled == edge.at else projected?.substringBefore(PROJECTED_IN) == edge.at
+        return if (sameCall) CallMove.KEEP else CallMove.FORGET
+      }
+      if (origin == null) return CallMove.FORGET
       when (kind) {
         "arg", "receiver", "invokeArg" -> {
           // A bound reference's receiver enters no call here; the function runs when it is invoked.
-          if (target == null || entry == null) return emptyList()
+          if (target == null || entry == null) return CallMove.FORGET
           // An implicit `this` passed from inside a lambda leaves the run that `this` belongs to.
-          return enter(if (entriesInOrigin) calls else emptyList(), entry)
+          return if (entriesInOrigin) CallMove.ENTER else CallMove.ENTER_FRESH
         }
-        "return", "invokeReturn" -> if (returned != null) {
-          val innermost = calls.lastOrNull() ?: return calls
-          return if (returned.any { entered(innermost, it) }) calls.dropLast(1) else null
-        }
-        "override", "summary" -> if (target != null) return calls
+        "return", "invokeReturn" -> if (returned != null) return CallMove.RETURN
+        "override", "summary" -> if (target != null) return CallMove.KEEP
       }
-      return if (target == origin || toElement) calls else emptyList()
+      return if (target == origin || toElement) CallMove.KEEP else CallMove.FORGET
     }
+
+    /** The call [callMove] enters, for [CallMove.ENTER] and [CallMove.ENTER_FRESH]. */
+    internal val enteredCall: String?
+      get() = entry
+
+    /** Whether a [CallMove.RETURN] may leave the call entered at [entry]. */
+    internal fun returnsFrom(entry: String): Boolean = returned!!.any { entered(entry, it) }
+
+    /** The state after the edge, with no calls. */
+    internal fun nextFact(state: ValueState): ValueState = ValueState(edge.to, emptyList(), projects, fills, held(state.held))
+  }
+
+  /** What an edge does to the calls a path is inside of. */
+  internal enum class CallMove {
+    /** The path may not take the edge. */
+    BLOCK,
+
+    /** The calls are no longer known. */
+    FORGET,
+    KEEP,
+
+    /** Into [Step.enteredCall], inside the calls the path is in. */
+    ENTER,
+
+    /** Into [Step.enteredCall], from a run whose calls are not known. */
+    ENTER_FRESH,
+
+    /** Out of the innermost call, when [Step.returnsFrom] it; with no known call, out of any. */
+    RETURN,
   }
 
   /**
