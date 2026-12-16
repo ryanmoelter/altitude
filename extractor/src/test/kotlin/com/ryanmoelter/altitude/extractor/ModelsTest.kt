@@ -104,6 +104,49 @@ class ModelsTest {
     assertFalse(reaches(param("stranger"), local("found")))
   }
 
+  @Test
+  fun oneElementAddedToAListJoinsWithoutItsContents() {
+    fun slot(line: Int, callee: String) = facts.calls.single { it.id.startsWith("models/Collections.kt:$line:") && callee in it.target }.result + "#<elem>"
+    fun joins(from: String, to: String) = derived.flows.any { it.kind == "summary" && it.from == from && it.to == to }
+    val nested = slot(22, "listOf")
+    assertTrue(derived.flows.any { it.kind == "summary" && it.to == slot(23, "mutableListOf") && it.ruleId == "kotlin-stdlib.yaml#plusAssign.element" })
+    assertFalse(joins(nested, slot(23, "mutableListOf")), "+= of one list adds the list, not its elements")
+    assertTrue(derived.flows.any { it.kind == "summary" && it.to == slot(31, "kotlin/collections/plus") && it.ruleId == "kotlin-stdlib.yaml#plus.element" })
+    assertFalse(joins(slot(31, "kotlin/to"), slot(31, "kotlin/collections/plus")), "+ of one pair adds the pair, not its parts")
+    assertTrue(joins(slot(28, "listOf"), slot(27, "mutableListOf")), "+= of a list adds its elements")
+  }
+
+  @Test
+  fun aCollectionAddedToAListJoinsWithItsContentsOnly() {
+    fun result(line: Int, callee: String) = facts.calls.single { it.id.startsWith("models/Collections.kt:$line:") && callee in it.target }.result!!
+    fun joins(from: String, to: String) = derived.flows.any { it.kind == "summary" && it.from == from && it.to == to }
+    val flat = result(27, "mutableListOf") + "#<elem>"
+    assertTrue(joins(result(28, "listOf") + "#<elem>", flat))
+    assertFalse(joins(result(28, "listOf"), flat), "+= of a list adds its elements, not the list")
+    val both = result(52, "kotlin/collections/plus") + "#<elem>"
+    val late = facts.calls.filter { it.id.startsWith("models/Collections.kt:52:") && "listOf" in it.target }.maxBy { it.id }.result!!
+    assertTrue(joins("$late#<elem>", both))
+    assertFalse(joins(late, both), "+ of a list adds its elements, not the list")
+  }
+
+  @Test
+  fun anObjectWhoseTypeHoldsNoElementsGetsNoElementSlot() {
+    fun created(line: Int, kind: String) = facts.nodes.single { it.id.startsWith("models/Collections.kt:$line:") && it.kind == kind }.id
+    fun slotted(root: String) = derived.flows.any { it.kind == "contentOf" && it.to == root + "#<elem>" }
+    assertTrue(slotted(created(46, "callResult")), "the list on the shelf has a slot")
+    assertTrue(slotted(created(45, "objectCreation")), "a source class that extends a list has a slot")
+    assertFalse(slotted(created(43, "objectCreation")), "a source class with no library supertype is not a container")
+    assertFalse(slotted(created(44, "callResult")), "a String is not a container")
+    assertTrue(slotted(created(68, "objectCreation")), "a source class whose supertype did not resolve may be a container")
+  }
+
+  @Test
+  fun aSingletonNamedAsAValueHoldsElementsByItsOwnSupertypes() {
+    val users = named("object", "Users") + "#<this>"
+    assertTrue(derived.flows.any { it.kind == "contentOf" && it.to == "$users#<elem>" })
+    assertTrue(reaches(param("user"), "$users#<elem>"))
+  }
+
   // Flow operators, StateFlow and SharedFlow
 
   @Test

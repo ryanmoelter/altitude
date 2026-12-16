@@ -67,6 +67,15 @@ This is the cheapest abstraction that keeps a value connected to the collection 
 - **`groupBy`, `chunked` and the like** make the result's element the receiver's element, losing the grouping.
 - **A stream's slot is every value it ever carries.** `filter` and `distinctUntilChanged` pass everything.
 
+An element port takes a library container, stream or holder, so it skips an object whose type rules that out, though a merge in the flow graph brings the object there. The type is the class an object creation names, or else the static type of the expression or `this` where the object first appears, which then counts with its subclasses. A source class rules it out when each of its supertypes is `Any`, a source class that does too, or a class a model file lists under `elementless`, and no type in its header failed to resolve, since a supertype that did not resolve is missing from the facts:
+
+```yaml
+elementless:
+  - class:com/google/flatbuffers/Table
+```
+
+List a library class there only when neither it nor any subclass is something a model reads an element of.
+
 The solver records which objects reach a port as `contentOf` edges, from the port to each slot. They show in a value trace so a reader sees which container a hop went through.
 
 ## Cells
@@ -114,7 +123,7 @@ The rule never drops a path that can happen, because the trace keeps the list on
 - **A library summary or an override.** The summary stays at one call site, and an override runs under the calls of the function it overrides.
 - **A container's contents**, when the path leaves them at the same call that stepped into them, or steps back to the container at the same call that filled them.
 
-Every other edge between two runs empties the list: a captured variable, a property, a cell, a container's contents read at another call, a DI link, a bound reference's receiver. A value stored in one of these can be read by a run under any calls. After the list is empty, every return is allowed, so the trace loses precision there and never a path. Six calls is not a soundness limit either: the trace drops the outermost call, and a return with an empty list is always allowed.
+Every other edge between two runs empties the list: a captured variable, a property, a cell, a container's contents read at another call, a DI link, a bound reference's receiver. A value stored in one of these can be read by a run under any calls. After the list is empty, every return is allowed, so the trace loses precision there and never a path. Six calls is not a soundness limit either: the trace drops the outermost call, and a return with an empty list is always allowed. Entering a call that is already on the list, or a copy of it, drops that earlier entry and every call outside it, for the same reason: a recursion would otherwise make a new list on every round.
 
 A path that steps into a container's contents may not step back up to that container. It leaves the contents through the copy of the call that it entered at, unless the target exists only outside that copy, as a lambda that the caller passed to a copied wrapper does.
 
@@ -157,6 +166,7 @@ Copies (`docs/facts.md`) keep one caller's values apart from another's in small 
 | `kotlinx-coroutines.yaml` | Coroutine builders, `Flow` operators, `StateFlow`, `SharedFlow`, `Channel`, `Mutex` |
 | `compose.yaml` | `remember`, `mutableStateOf`, effects, `collectAsState`, `@Composable` content parameters |
 | `magellanx.yaml` | Fields attached to a lifecycle and their delegates, `composable` content |
+| `flatbuffers.yaml` | No entries; generated tables and structs hold no elements |
 
 `layer-hints.yaml` sits in the same folder but holds no entries. The export reads it to place classes and members in layers; `docs/export.md` describes it.
 

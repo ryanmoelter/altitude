@@ -2,10 +2,16 @@ package com.ryanmoelter.altitude.export
 
 import com.ryanmoelter.altitude.facts.FactStore
 import com.ryanmoelter.altitude.rules.Rules
+import java.io.Closeable
+import java.nio.CharBuffer
+import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import kotlin.io.path.bufferedReader
+import kotlin.io.path.bufferedWriter
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
+import kotlin.io.path.fileSize
 import kotlin.io.path.inputStream
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
@@ -41,7 +47,7 @@ private fun toJson(value: Any?): JsonElement =
   }
 
 /** Bump when the exporter's output changes for the same facts and options. */
-const val EXPORTER_VERSION = "4.2"
+const val EXPORTER_VERSION = "4.4"
 
 /**
  * One id for the files of one export run: a hash of the facts' bytes, [EXPORTER_VERSION] and the
@@ -99,22 +105,23 @@ fun export(factsDir: Path, out: Path, target: String, golden: Path?, split: Bool
   val detailName = "altitude-nodes.json"
   val id = exportId(factsDir, target, split, queries)
   val exporter = Exporter(target, facts, derived, rules, meta)
-  val (all, members) = exporter.buildAll(queries)
   out.createDirectories()
   val sizes = LinkedHashMap<String, Long>()
-  sizes[MEMBERS_FILE] = write(out.resolve(MEMBERS_FILE), exportJson.encodeToJsonElement(members), id)
-  val trees = exporter.branchTrees(queries)
-  var branchFiles = exporter.branchFiles(trees)
-  val traceLocations = all.traces.flatMap { t -> t.legs.flatMap { leg -> leg.hops.flatMap { listOf(it.from, it.to) } } }
-  var vars = exporter.variables(traceLocations + branchFiles.hopLocations())
-  var branches = exportJson.encodeToJsonElement(branchFiles.export(target, vars))
-  if (branches.toString().length >= BRANCHES_MAX_BYTES) {
-    branchFiles = exporter.branchFiles(trees, withHops = false)
-    vars = exporter.variables(traceLocations + branchFiles.hopLocations())
-    branches = exportJson.encodeToJsonElement(branchFiles.export(target, vars))
+  val all = exporter.buildAll(queries).let { (all, members) ->
+    sizes[MEMBERS_FILE] = write(out.resolve(MEMBERS_FILE), exportJson.encodeToJsonElement(members), id)
+    all
   }
-  sizes[BRANCHES_FILE] = write(out.resolve(BRANCHES_FILE), branches, id)
-  sizes[BRANCH_SINKS_FILE] = write(out.resolve(BRANCH_SINKS_FILE), exportJson.encodeToJsonElement(branchFiles.sinksExport(target, vars)), id)
+  val traceLocations = all.traces.flatMap { t -> t.legs.flatMap { leg -> leg.hops.flatMap { listOf(it.from, it.to) } } }
+  val vars =
+    exporter.branchFiles(queries).use { files ->
+      val withHops = files.withHops?.let { it to exporter.variables(traceLocations + it.hopLocations()) }
+      val (variant, vars) =
+        withHops?.takeIf { (variant, vars) -> files.branches(target, variant, vars).length() < BRANCHES_MAX_BYTES }
+          ?: files.withoutHops.let { it to exporter.variables(traceLocations + it.hopLocations()) }
+      sizes[BRANCHES_FILE] = write(out.resolve(BRANCHES_FILE), files.branches(target, variant, vars), id)
+      sizes[BRANCH_SINKS_FILE] = write(out.resolve(BRANCH_SINKS_FILE), files.sinks(target, variant, vars), id)
+      vars
+    }
   sizes[VARIABLES_FILE] = write(out.resolve(VARIABLES_FILE), exportJson.encodeToJsonElement(exporter.variablesExport(vars)), id)
   val built = exporter.withVariables(all, vars).let { it.copy(meta = it.meta.copy(branchesFile = BRANCHES_FILE, branchSinksFile = BRANCH_SINKS_FILE, variablesFile = VARIABLES_FILE)) }
   val whole = exportJson.encodeToJsonElement(built).jsonObject
@@ -138,4 +145,91 @@ private fun write(path: Path, element: JsonElement, id: String): Long {
   val text = stamped(element, id).toString() + "\n"
   path.writeText(text)
   return text.toByteArray().size.toLong()
+}
+
+private fun write(path: Path, parts: JsonParts, id: String): Long {
+  path.bufferedWriter().use { out ->
+    JsonParts(stamped(parts.skeleton, id), parts.arrays).appendTo(out)
+    out.append('\n')
+  }
+  return path.fileSize()
+}
+
+/** A JSON object as [skeleton] prints it, except that the arrays named in [arrays] print from their writers. */
+class JsonParts(val skeleton: JsonObject, val arrays: Map<String, (Appendable) -> Unit>) {
+  fun appendTo(out: Appendable) {
+    out.append('{')
+    for ((i, entry) in skeleton.entries.withIndex()) {
+      if (i > 0) out.append(',')
+      out.append(JsonPrimitive(entry.key).toString()).append(':')
+      val array = arrays[entry.key]
+      if (array != null) array(out) else out.append(entry.value.toString())
+    }
+    out.append('}')
+  }
+
+  /** Characters of the printed object. */
+  fun length(): Long {
+    val count = object : Appendable {
+      var n = 0L
+
+      override fun append(csq: CharSequence?): Appendable = apply { n += csq?.length ?: 4 }
+
+      override fun append(csq: CharSequence?, start: Int, end: Int): Appendable = apply { n += end - start }
+
+      override fun append(c: Char): Appendable = apply { n++ }
+    }
+    appendTo(count)
+    return count.n
+  }
+}
+
+fun appendArray(out: Appendable, elements: Sequence<JsonElement>) {
+  out.append('[')
+  for ((i, e) in elements.withIndex()) {
+    if (i > 0) out.append(',')
+    out.append(e.toString())
+  }
+  out.append(']')
+}
+
+/** The elements of a JSON array, kept in a temporary file as they are added. */
+class JsonSpool : Closeable {
+  private val file = Files.createTempFile("altitude-", ".json")
+  private val writer = file.bufferedWriter()
+  var size = 0
+    private set
+  /** Characters the elements and the commas between them take. */
+  var chars = 0L
+    private set
+
+  fun add(element: JsonElement) {
+    val text = element.toString()
+    if (size > 0) {
+      writer.write(",")
+      chars++
+    }
+    writer.write(text)
+    chars += text.length
+    size++
+  }
+
+  fun appendTo(out: Appendable) {
+    writer.flush()
+    out.append('[')
+    file.bufferedReader().use { input ->
+      val buffer = CharArray(1 shl 16)
+      while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        out.append(CharBuffer.wrap(buffer, 0, n))
+      }
+    }
+    out.append(']')
+  }
+
+  override fun close() {
+    writer.close()
+    file.deleteIfExists()
+  }
 }

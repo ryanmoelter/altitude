@@ -115,8 +115,11 @@ data class Port(val base: Base, val lambda: LambdaPart?, val element: Boolean) {
   }
 }
 
-/** Every model entry, indexed by the callee keys it matches. */
-class Models(val entries: List<ModelEntry>) {
+/**
+ * Every model entry, indexed by the callee keys it matches. [elementless] holds library classes
+ * that neither are nor have a subclass that is a container, stream or other holder a model reads.
+ */
+class Models(val entries: List<ModelEntry>, val elementless: Set<String> = emptySet()) {
   private val exact = HashMap<String, MutableList<ModelEntry>>()
   private val prefixes = ArrayList<Pair<String, ModelEntry>>()
 
@@ -174,26 +177,36 @@ class Models(val entries: List<ModelEntry>) {
       val index =
         loader.getResourceAsStream("$RESOURCE_DIR/index.txt")?.bufferedReader()?.readLines()
           ?: return EMPTY
-      return Models(
-        index.filter { it.isNotBlank() }.sorted().flatMap { name ->
-          val text = loader.getResourceAsStream("$RESOURCE_DIR/$name")!!.bufferedReader().readText()
-          parse(name, text)
+      return of(
+        index.filter { it.isNotBlank() }.sorted().map { name ->
+          name to loader.getResourceAsStream("$RESOURCE_DIR/$name")!!.bufferedReader().readText()
         }
       )
     }
 
     fun load(directory: Path): Models =
-      Models(
+      of(
         directory
           .listDirectoryEntries()
           .filter { it.extension == "yaml" }
           .sortedBy { it.name }
-          .flatMap { parse(it.name, it.readText()) }
+          .map { it.name to it.readText() }
       )
 
-    fun parse(file: String, text: String): List<ModelEntry> {
-      val root = Yaml(SafeConstructor(LoaderOptions())).load<Any?>(text) as? Map<*, *> ?: return emptyList()
-      val entries = root["entries"] as? List<*> ?: return emptyList()
+    /** The models of `(file name, text)` pairs. */
+    fun of(files: List<Pair<String, String>>): Models {
+      val roots = files.map { (name, text) -> name to Yaml(SafeConstructor(LoaderOptions())).load<Any?>(text) as? Map<*, *> }
+      return Models(
+        roots.flatMap { (name, root) -> entries(name, root) },
+        roots.flatMapTo(sortedSetOf()) { (_, root) -> strings(root?.get("elementless")) },
+      )
+    }
+
+    fun parse(file: String, text: String): List<ModelEntry> =
+      entries(file, Yaml(SafeConstructor(LoaderOptions())).load<Any?>(text) as? Map<*, *>)
+
+    private fun entries(file: String, root: Map<*, *>?): List<ModelEntry> {
+      val entries = root?.get("entries") as? List<*> ?: return emptyList()
       return entries.map { raw ->
         val map = raw as Map<*, *>
         val id = map["id"] as? String ?: error("$file: an entry has no id")

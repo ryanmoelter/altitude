@@ -249,7 +249,7 @@ private fun position(text: String): Pair<Int, Int>? {
 }
 
 /** Whether the position `relpath:line:col-line:col` starts inside the declaration. */
-private fun contains(decl: DeclFact, at: String): Boolean {
+internal fun contains(decl: DeclFact, at: String): Boolean {
   val file = decl.file ?: return false
   if (!at.startsWith("$file:")) return false
   val span = decl.span ?: return false

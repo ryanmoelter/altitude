@@ -116,6 +116,7 @@ private class Solver(private val facts: Facts, private val models: Models) {
   private val pipes = LinkedHashSet<Pair<String, String>>()
 
   private val hierarchy = Hierarchy(facts, decls)
+  private val elementless = Elementless(facts, decls, models.elementless)
 
   fun run(): Derived {
     for (flow in facts.flows.sortedWith(flowOrder)) addEdge(flow, derived = false)
@@ -237,6 +238,7 @@ private class Solver(private val facts: Facts, private val models: Models) {
     fun element(location: String) {
       if (!port.element) return use(location)
       onObj(location) { obj ->
+        if (elementless.holdsNone(obj.root)) return@onObj
         val slot = obj.root + ELEMENT
         if (source) addEdge(FlowFact(location, slot, "contentOf", call.site(), rule), derived = true)
         use(slot)

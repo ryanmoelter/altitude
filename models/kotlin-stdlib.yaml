@@ -1,5 +1,23 @@
 # kotlin-stdlib: scope functions, Result, Lazy, Pair, collections and sequences.
 # A Map has one element slot for its values; an entry stands for its value.
+
+# Final value classes: no element port reads one.
+elementless:
+  - class:kotlin/String
+  - class:kotlin/Boolean
+  - class:kotlin/Char
+  - class:kotlin/Byte
+  - class:kotlin/Short
+  - class:kotlin/Int
+  - class:kotlin/Long
+  - class:kotlin/Float
+  - class:kotlin/Double
+  - class:kotlin/UByte
+  - class:kotlin/UShort
+  - class:kotlin/UInt
+  - class:kotlin/ULong
+  - class:kotlin/Unit
+
 entries:
   # Scope functions
 
@@ -308,6 +326,23 @@ entries:
     flows:
       - arg[*].element -> receiver.element
 
+  # `+=` of one element: the element joins, not what it contains.
+  - id: plusAssign.element
+    match: "fun:kotlin/collections/plusAssign@kotlin/collections/MutableCollection<in T>(T)"
+    flows:
+      - arg[0] -> receiver.element
+
+  # `+=` of a collection or of a map's entries: its contents join, not the collection.
+  - id: plusAssign.elements
+    match:
+      - "fun:kotlin/collections/plusAssign@kotlin/collections/MutableCollection<in T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/collections/plusAssign@kotlin/collections/MutableCollection<in T>(kotlin/Array<T>)"
+      - "fun:kotlin/collections/plusAssign@kotlin/collections/MutableCollection<in T>(kotlin/sequences/Sequence<T>)"
+      - "fun:kotlin/collections/plusAssign@kotlin/collections/MutableMap<in K,in V>(kotlin/collections/Map<K,V>)"
+      - "fun:kotlin/collections/plusAssign@kotlin/collections/MutableMap<in K,in V>(kotlin/Pair<K,V>)"
+    flows:
+      - arg[0].element -> receiver.element
+
   - id: plusAssign
     match: fun:kotlin/collections/plusAssign
     flows:
@@ -564,6 +599,42 @@ entries:
     flows:
       - receiver.element -> result.element
       - arg[destination] -> result
+
+  # `+` of one element: the element joins, not what it contains.
+  - id: plus.element
+    match:
+      - "fun:kotlin/collections/plus@kotlin/collections/Collection<T>(T)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Iterable<T>(T)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Set<T>(T)"
+      - "fun:kotlin/collections/plus@kotlin/Array<T>(T)"
+      - "fun:kotlin/sequences/plus@kotlin/sequences/Sequence<T>(T)"
+    flows:
+      - receiver.element -> result.element
+      - arg[0] -> result.element
+
+  # `+` of a collection or of a map's entries: its contents join, not the collection.
+  - id: plus.elements
+    match:
+      - "fun:kotlin/collections/plus@kotlin/collections/Collection<T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Collection<T>(kotlin/Array<out T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Collection<T>(kotlin/sequences/Sequence<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Iterable<T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Iterable<T>(kotlin/Array<out T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Iterable<T>(kotlin/sequences/Sequence<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Set<T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Set<T>(kotlin/Array<out T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Set<T>(kotlin/sequences/Sequence<T>)"
+      - "fun:kotlin/collections/plus@kotlin/Array<T>(kotlin/Array<out T>)"
+      - "fun:kotlin/collections/plus@kotlin/Array<T>(kotlin/collections/Collection<T>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Map<out K,V>(kotlin/collections/Map<out K,V>)"
+      - "fun:kotlin/collections/plus@kotlin/collections/Map<out K,V>(kotlin/Pair<K,V>)"
+      - "fun:kotlin/collections/union@kotlin/collections/Iterable<T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/sequences/plus@kotlin/sequences/Sequence<T>(kotlin/sequences/Sequence<T>)"
+      - "fun:kotlin/sequences/plus@kotlin/sequences/Sequence<T>(kotlin/collections/Iterable<T>)"
+      - "fun:kotlin/sequences/plus@kotlin/sequences/Sequence<T>(kotlin/Array<out T>)"
+    flows:
+      - receiver.element -> result.element
+      - arg[0].element -> result.element
 
   - id: plus
     match: [fun:kotlin/collections/plus, fun:kotlin/collections/union, fun:kotlin/sequences/plus]

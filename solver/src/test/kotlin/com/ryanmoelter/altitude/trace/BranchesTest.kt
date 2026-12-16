@@ -270,6 +270,15 @@ class BranchesTest {
   }
 
   @Test
+  fun endingTheSearchOnceEveryKeepableTerminalIsDecidedKeepsTheSameTree() {
+    val search = BranchSearch(stopProgram)
+    fun paths(keepableSteps: Int) =
+      search.search(Direction.FORWARD, setOf(start.id), stopTerminals, BranchOptions(setOf("cellWrite"), keepableSteps = keepableSteps)).paths.map { Triple(it.key, it.hops, it.detour) to it.cost }
+    // No step for the keepable terminals makes the main search run to the end.
+    assertEquals(paths(0), paths(1_000_000))
+  }
+
+  @Test
   fun aPathThatReadsAnotherFieldThanItBuiltIsNotClean() {
     val tree = tree(boxProgram, Direction.FORWARD, setOf(built.id), boxTerminals)
     val byRef = tree.terminals.associate { it.path.key.ref to it.path }
@@ -346,6 +355,102 @@ class BranchesTest {
     val hops = tree.hopNodes(tree.terminals.single()).map { tree.nodes[it].step!! }
     assertEquals(listOf(sibling.id, box.result, readA.id), hops.map { it.from })
     assertEquals(gotA.id, hops.last().to)
+  }
+
+  private val callArgs = Terminals { mapOf(arg1.id to TerminalKey("entry", 1), arg2.id to TerminalKey("entry", 2))[it] }
+
+  @Test
+  fun aBackwardTreeLeavesOutATerminalWhosePathReturnsThroughAnotherCall() {
+    val tree = tree(callsProgram, Direction.BACKWARD, setOf(end1.id), callArgs)
+    assertEquals(listOf(arg1.id), tree.terminals.map { tree.nodes[it.node].state!!.location })
+    val costs = CostsToGoal(callsProgram, setOf(end1.id), 1000)
+    assertEquals(null, costs.rest(ValueState(arg2.id, emptyList())))
+    assertEquals(null, costs.rest(ValueState(inF.id, listOf(call2.id))))
+    assertEquals(PathCost(0, 0, 0, 0, 3), costs.rest(ValueState(inF.id, listOf(call1.id))))
+  }
+
+  @Test
+  fun eachBackwardTerminalsPathCostsWhatTraceFinds() {
+    for ((program, terminals, root) in listOf(Triple(callsProgram, callArgs, end1.id), Triple(boxProgram, boxTerminals, gotA.id), Triple(listProgram, callArgs, end1.id))) {
+      val tree = tree(program, Direction.BACKWARD, setOf(root), terminals)
+      assertTrue(tree.terminals.isNotEmpty())
+      for (terminal in tree.terminals) {
+        val start = terminal.path.states.first().location
+        val run = ValueSearch(program, TraceOptions().searchBudget).run(setOf(start), ValueGoal.Locations(setOf(root)))
+        assertEquals(run.cost(run.end!!), terminal.path.cost)
+        assertEquals(run.count(run.end!!), terminal.path.equalCost)
+      }
+    }
+  }
+
+  @Test
+  fun aSearchSteeredByCostsToGoalFindsThePlainSearchsCost() {
+    for (program in listOf(callsProgram, listProgram, logProgram, boxProgram, cellProgram, shortcutProgram)) {
+      val locations = program.valueEdges.keys + program.valueEdges.values.flatten().map { it.to }
+      for (goal in locations) for (depth in 0..2) {
+        val costs = CostsToGoal(program, setOf(goal), 1000, callDepth = depth)
+        for (start in locations) {
+          val plain = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)))
+          val steered = ValueSearch(program, 1000).run(setOf(start), ValueGoal.Locations(setOf(goal)), rest = costs::rest)
+          assertEquals(plain.end?.let(plain::cost), steered.end?.let(steered::cost), "$start to $goal at depth $depth")
+        }
+      }
+    }
+  }
+
+  /** Every call list [Program.callsAfter] takes into a list a [KnownCalls] admits is one the lists [Program.callsBefore] gives admit. */
+  @Test
+  fun callsBeforeAdmitsEveryListThatLeadsIntoTheCallsAfter() {
+    for (program in listOf(callsProgram, listProgram, logProgram)) {
+      val entries = listOf(call1.id, call2.id, logCall1.id, logCall2.id)
+      val lists = listOf(emptyList<String>()) + entries.map { listOf(it) } + entries.flatMap { a -> entries.map { b -> listOf(a, b) } }
+      for (edge in program.valueEdges.values.flatten()) for (before in lists) {
+        val after = program.callsAfter(before, edge, null, null) ?: continue
+        for (known in listOf(KnownCalls(after, exact = true)) + after.indices.map { KnownCalls(after.drop(it), exact = false) } + KnownCalls.ANY) {
+          for (depth in 0..2) assertTrue(program.callsBefore(edge, null, null, known, depth).any { it.admits(before) }, "$edge from $before to $known")
+        }
+      }
+    }
+  }
+
+  /** As [callsProgram], and `root` also reaches `p` directly, by an edge that keeps no calls. */
+  private val shortcutProgram =
+    Program(callsProgram.facts.copy(flows = callsProgram.facts.flows + flow(root.id, param.sym)), Derived())
+
+  @Test
+  fun aStateThatKnowsMoreCallsThanOneAlreadySettledIsNotExpanded() {
+    val run = ValueSearch(shortcutProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Everything)
+    assertEquals(listOf(emptyList<String>()), run.settled.filter { it.location == param.sym }.map { it.calls })
+    val tree = tree(shortcutProgram, Direction.FORWARD, setOf(root.id), callsTerminals)
+    assertEquals(listOf(end1.id, end2.id), tree.terminals.map { tree.nodes[it.node].state!!.location })
+  }
+
+  private val beside = node(0, "localRef")
+
+  /**
+   * As [callsProgram], and `root` also reaches `p` through `beside`, by an edge that keeps no calls:
+   * `p` with no calls and `p` inside either call cost the same, and each call's result is reached
+   * from `p` with no calls and from `p` inside that call.
+   */
+  private val tiedProgram =
+    Program(callsProgram.facts.copy(nodes = callsProgram.facts.nodes + beside, flows = callsProgram.facts.flows + flow(root.id, beside.id) + flow(beside.id, param.sym)), Derived())
+
+  @Test
+  fun pathsThroughAStateThatKnowsMoreCallsAtTheSameCostAreCounted() {
+    val run = ValueSearch(tiedProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Everything)
+    assertEquals(2, run.count(ValueState(end1.id, emptyList())))
+    assertEquals(2, run.count(ValueState(end2.id, emptyList())))
+    val traced = ValueSearch(tiedProgram, TraceOptions().searchBudget).run(setOf(root.id), ValueGoal.Locations(setOf(end1.id)))
+    assertEquals(2, traced.count(traced.end!!))
+  }
+
+  @Test
+  fun aCleanOnlySearchSettlesNoStateBehindAGuess() {
+    val all = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything)
+    val clean = ValueSearch(logProgram, TraceOptions().searchBudget).run(setOf(value1.id), ValueGoal.Everything, cleanOnly = true)
+    assertTrue(onlyIn2.id in all.settled.map { it.location })
+    assertFalse(onlyIn2.id in clean.settled.map { it.location })
+    assertEquals(all.settled.filter { it.location == logged.id }.minOf { all.cost(it)!! }, clean.settled.filter { it.location == logged.id }.minOf { clean.cost(it)!! })
   }
 
   @Test
