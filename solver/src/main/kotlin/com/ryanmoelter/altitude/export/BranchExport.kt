@@ -221,6 +221,7 @@ class BranchContext(
   /**
    * Each root's tree with default stops, in [roots] order. Once the shared summaries are built, trees
    * are worked out [workers] at a time, each on its own: the trees do not depend on the count.
+   * Forward trees are worked out first, so the summaries can go before the backward trees start.
    */
   fun trees(roots: List<BranchRoot>, workers: Int? = null): Sequence<BranchTree> = sequence {
     val stopsOf = { root: BranchRoot -> defaultStops(root.direction, throughCells = false) }
@@ -228,19 +229,30 @@ class BranchContext(
     val prepared = search.prepareForward(forward, BranchOptions(defaultStops(Direction.FORWARD, throughCells = false)))
     val count = workers ?: treeWorkers()
     if (!prepared || count <= 1) {
-      for (root in roots) yield(tree(root, stopsOf(root)))
+      val lastForward = roots.indexOfLast { it.direction == Direction.FORWARD }
+      for ((i, root) in roots.withIndex()) {
+        yield(tree(root, stopsOf(root)))
+        if (i == lastForward) search.releaseForward()
+      }
       return@sequence
     }
+    val order = roots.indices.sortedBy { roots[it].direction != Direction.FORWARD }
     val pool = Executors.newFixedThreadPool(count) { Thread(null, it, "branch-tree", TREE_STACK_BYTES).apply { isDaemon = true } }
     try {
-      val pending = ArrayDeque<Future<BranchTree>>()
+      val pending = HashMap<Int, Future<BranchTree>>()
       var next = 0
-      while (next < roots.size || pending.isNotEmpty()) {
-        while (next < roots.size && pending.size < 2 * count) {
-          val root = roots[next++]
-          pending += pool.submit(Callable { tree(root, stopsOf(root)) })
+      var released = false
+      for (i in roots.indices) {
+        while (next < order.size && (i !in pending || pending.size < 2 * count)) {
+          val root = roots[order[next]]
+          if (!released && root.direction != Direction.FORWARD) {
+            for (future in pending.values) future.get()
+            search.releaseForward()
+            released = true
+          }
+          pending[order[next++]] = pool.submit(Callable { tree(root, stopsOf(root)) })
         }
-        yield(pending.removeFirst().get())
+        yield(pending.remove(i)!!.get())
       }
     } finally {
       pool.shutdownNow()
@@ -460,8 +472,8 @@ private fun PathCost.out() = CostOut(anyInstanceReads, stagedHops, conflation, d
 /** Deep frame chains recurse once per hop. */
 private const val TREE_STACK_BYTES = 64L shl 20
 
-/** Heap to leave free per tree in flight: about four times what one took on average on a large target. */
-private const val TREE_HEAP_BYTES = 256L shl 20
+/** Heap to leave free per tree in flight. On a large target, less let full collections take over the run. */
+private const val TREE_HEAP_BYTES = 384L shl 20
 
 private fun treeWorkers(): Int {
   Integer.getInteger("altitude.treeWorkers")?.let { return it }

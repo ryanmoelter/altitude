@@ -88,7 +88,8 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
       Direction.BACKWARD -> backward(root, terminals, options)
     }
 
-  private val facts by lazy { FactTable(program) }
+  private var factTable: FactTable? = null
+  private val facts: FactTable get() = factTable ?: FactTable(program).also { factTable = it }
   private val mainSummaries = HashMap<Terminals, Summaries>()
   private val detourSummaries = HashMap<Pair<Terminals, Set<String>>, Summaries>()
   private val fallbackCount = AtomicInteger()
@@ -106,6 +107,13 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
     detourSummaries(candidates, options).close(starts)
     facts.frozen = true
     return true
+  }
+
+  /** Drops the summaries once no forward search will run again; a later one builds them anew. */
+  fun releaseForward() {
+    mainSummaries.clear()
+    detourSummaries.clear()
+    factTable = null
   }
 
   private fun mainSummaries(candidates: Terminals): Summaries =

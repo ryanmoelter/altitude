@@ -230,12 +230,18 @@ class Program(val facts: Facts, val derived: Derived) {
     private val toContainer = if (entersContents) original(edge.to.removeSuffix(ELEMENT)) else null
     private val toOriginal = original(edge.to)
     private val toMarks = contextKey(edge.to)
-    private val projectedHere = edge.at + PROJECTED_IN
 
     /** The copy marks of the edges from the same location, by the same kind and call, to [edge]'s target or a copy of it. */
-    private val sameTargetMarks: Set<String> by lazy {
-      valueEdges[edge.from].orEmpty().filter { it.kind == kind && it.at == edge.at && original(it.to) == toOriginal }.mapTo(HashSet()) { contextKey(it.to) }
-    }
+    private val sameTargetMarks: Set<String>
+      get() =
+        sameTargetMarksCache
+          ?: valueEdges[edge.from].orEmpty().filter { it.kind == kind && it.at == edge.at && original(it.to) == toOriginal }.mapTo(HashSet()) { contextKey(it.to) }.also { sameTargetMarksCache = it }
+
+    @Volatile private var sameTargetMarksCache: Set<String>? = null
+
+    /** Whether [projected] was projected at this edge's call; checked in place because millions of steps are kept. */
+    private fun projectedHere(projected: String): Boolean =
+      projected.startsWith(edge.at) && projected.startsWith(PROJECTED_IN, edge.at.length)
 
     private val origin = if (fromElement) null else frame(edge.from)
     private val target = if (fromElement) null else frame(edge.to)
@@ -284,7 +290,7 @@ class Program(val facts: Facts, val derived: Derived) {
     fun readsAnyContainer(projected: String?, held: List<String>): Boolean {
       if (entersOtherContainer(held)) return true
       if (!fromElement || heldBy || fromCell) return false
-      if (projected != null) return !projected.startsWith(projectedHere)
+      if (projected != null) return !projectedHere(projected)
       return readsElsewhere
     }
 
@@ -298,8 +304,8 @@ class Program(val facts: Facts, val derived: Derived) {
     internal fun breaksProjection(projected: String?): Boolean {
       if (projected == null) return false
       if (heldBy) return true
-      if (!projected.startsWith(projectedHere)) return false
-      val marks = projected.substring(projectedHere.length)
+      if (!projectedHere(projected)) return false
+      val marks = projected.substring(edge.at.length + PROJECTED_IN.length)
       return toMarks != marks && marks in sameTargetMarks
     }
 

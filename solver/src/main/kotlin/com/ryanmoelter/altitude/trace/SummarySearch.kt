@@ -159,6 +159,7 @@ internal class Summaries(
   private val frameIds = HashMap<Long, Int>()
   private val queue = PriorityQueue<Pending>()
   private var ranks = 0
+  private val costs = HashMap<PathCost, PathCost>()
   var itemCount = 0L
     private set
 
@@ -240,7 +241,7 @@ internal class Summaries(
     }
     for (move in table.moves(fact)) {
       if (!allows(move)) continue
-      val next = item.cost + move.cost
+      val next = shared(item.cost + move.cost)
       when (move.kind) {
         CallMove.KEEP -> relax(frame, move.target, next, item.count, fact, move, null, null)
         CallMove.FORGET -> frame.escapes += Out(move.target, next, item.count, fact, move)
@@ -278,7 +279,7 @@ internal class Summaries(
       itemCount++
       if (DEBUG && itemCount % 1_000_000 == 0L) debugStats()
     }
-    item.cost = cost
+    item.cost = shared(cost)
     item.count = count
     item.prev = prev
     item.move = move
@@ -287,12 +288,15 @@ internal class Summaries(
     queue += Pending(cost, item.rank, frame, fact)
   }
 
+  /** Millions of items and ways out share few distinct costs. */
+  private fun shared(cost: PathCost): PathCost = costs.getOrPut(cost) { cost }
+
   fun debugStats() {
     val heldFacts = table.facts.count { it.held.isNotEmpty() }
     val big = frames.sortedByDescending { it.items.size }.take(5).joinToString { "${it.items.size}@" + table.facts[it.start].location.takeLast(30) + "/" + table.facts[it.start].held.size }
     val perEntry = frames.groupingBy { it.entry }.eachCount().values.sortedDescending().take(5)
     val heldStarts = frames.count { table.facts[it.start].held.isNotEmpty() }
-    System.err.println("SUMMARY items=$itemCount frames=${frames.size} heldStarts=$heldStarts facts=${table.facts.size} heldFacts=$heldFacts queue=${queue.size} big=[$big] framesPerEntry=$perEntry")
+    System.err.println("SUMMARY items=$itemCount costs=${costs.size} frames=${frames.size} heldStarts=$heldStarts facts=${table.facts.size} heldFacts=$heldFacts queue=${queue.size} big=[$big] framesPerEntry=$perEntry")
   }
 
   /** The hops from [frame]'s start to [fact], appended to [out] last hop first. */
