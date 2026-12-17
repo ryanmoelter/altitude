@@ -42,7 +42,9 @@ internal class FactTable(private val program: Program, val held: HeldPolicy = He
       val kind = step.callMove(state.projected, state.filled)
       if (kind == CallMove.BLOCK) continue
       val entry = if (kind == CallMove.ENTER || kind == CallMove.ENTER_FRESH) entryId(step.enteredCall!!) else -1
-      out += Move(step, kind, id(held.admit(step.nextFact(state))), step.cost(state.projected, state.held), entry)
+      val next = step.nextFact(state)
+      val admitted = held.admit(next)
+      out += Move(step, kind, id(admitted), step.cost(state.projected, state.held) + held.charge(next, admitted), entry)
     }
     return out.toTypedArray().also { moves[fact] = it }
   }
@@ -103,6 +105,14 @@ internal class HeldPolicy(program: Program, limit: Int = HELD_LIMIT) {
   }
 
   fun admit(state: ValueState): ValueState = if (state.held.isNotEmpty() && state.location in many) state.copy(held = emptyList()) else state
+
+  /** Under a debug switch, a read of a guessed container when [admit] took [before]'s held lists away. */
+  fun charge(before: ValueState, after: ValueState): PathCost = if (CHARGE_STRIPPED && before !== after) STRIPPED_COST else PathCost.ZERO
+
+  private companion object {
+    val CHARGE_STRIPPED = System.getProperty("altitude.heldStripCost") == "true"
+    val STRIPPED_COST = PathCost(1, 0, 0, 0, 0)
+  }
 }
 
 /** A way out of a frame: to a fact, or into another frame. [from] is the fact in the frame the [move] leaves. */
@@ -581,7 +591,9 @@ internal fun replay(program: Program, start: String, hops: List<FlowFact>, held:
       }
     cost += step.cost(state.projected, state.held)
     val next = step.nextFact(state).copy(calls = calls)
-    state = held?.admit(next) ?: next
+    val admitted = held?.admit(next) ?: next
+    if (held != null) cost += held.charge(next, admitted)
+    state = admitted
     states += state
   }
   return states to cost

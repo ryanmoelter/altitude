@@ -157,6 +157,7 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
     }
     val t2 = System.nanoTime()
     var detourNodes = 0
+    var fallback = "none"
     if (blocked.isNotEmpty()) {
       val shared = detourSummaries(candidates, options)
       val detour = SummaryRun(shared, root) { isStop(it, terminals, options) }.run()
@@ -164,6 +165,7 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
       if (detour.needsFallback) {
         fallbackCount.incrementAndGet()
         val old = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) }, cleanOnly = true)
+        fallback = if (old.exhausted) "exhausted" else "complete"
         for (state in old.settled) {
           val key = terminals.classify(state.location)?.takeIf { it in blocked } ?: continue
           blocked -= key
@@ -178,7 +180,7 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
     }
     if (System.getProperty("altitude.summaryDebug") == "true") {
       val t3 = System.nanoTime()
-      System.err.println("TIMES run=${(t1 - t0) / 1_000_000} nodes=${run.nodes.size} keys=${tKeys / 1_000_000} paths=${(t2 - t1 - tKeys) / 1_000_000} nPaths=$nPaths detour=${(t3 - t2) / 1_000_000} detourNodes=$detourNodes blocked=${blocked.size} mainItems=${main.itemCount} facts=${facts.facts.size}")
+      System.err.println("TIMES run=${(t1 - t0) / 1_000_000} nodes=${run.nodes.size} keys=${tKeys / 1_000_000} paths=${(t2 - t1 - tKeys) / 1_000_000} nPaths=$nPaths detour=${(t3 - t2) / 1_000_000} detourNodes=$detourNodes blocked=${blocked.size} fallback=$fallback mainItems=${main.itemCount} facts=${facts.facts.size}")
     }
     return BranchSearchResult(paths.sortedBy { it.key }, false)
   }
