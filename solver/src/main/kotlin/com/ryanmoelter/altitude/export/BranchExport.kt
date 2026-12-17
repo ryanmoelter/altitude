@@ -466,6 +466,7 @@ private const val TREE_HEAP_BYTES = 256L shl 20
 private fun treeWorkers(): Int {
   Integer.getInteger("altitude.treeWorkers")?.let { return it }
   val runtime = Runtime.getRuntime()
+  runtime.gc()
   val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
   return (free / TREE_HEAP_BYTES).toInt().coerceIn(1, runtime.availableProcessors())
 }
