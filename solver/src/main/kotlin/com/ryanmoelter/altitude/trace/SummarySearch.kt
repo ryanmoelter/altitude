@@ -18,8 +18,12 @@ internal class FactTable(private val program: Program, val held: HeldPolicy = He
   val entries = ArrayList<String>()
   private val entryIds = HashMap<String, Int>()
 
+  /** Set once every search that will read the table has had its facts added, so threads can share it. */
+  var frozen = false
+
   fun id(state: ValueState): Int =
     ids.getOrPut(state) {
+      check(!frozen) { "a frozen fact table met a new fact" }
       facts += state
       moves += null
       facts.size - 1
@@ -31,6 +35,7 @@ internal class FactTable(private val program: Program, val held: HeldPolicy = He
 
   fun moves(fact: Int): Array<Move> {
     moves[fact]?.let { return it }
+    check(!frozen) { "a frozen fact table met a fact it never expanded" }
     val state = facts[fact]
     val out = ArrayList<Move>()
     for (step in program.steps(state.location)) {
@@ -168,6 +173,7 @@ internal class Summaries(
   fun frame(entry: Int, start: Int): Frame {
     val key = (entry.toLong() shl 32) or start.toLong()
     frameIds[key]?.let { return frames[it] }
+    check(!table.frozen) { "closed summaries met a new frame" }
     val frame = Frame(frames.size, entry, start)
     frames += frame
     frameIds[key] = frame.id
@@ -182,6 +188,45 @@ internal class Summaries(
       val item = pending.frame.items.getValue(pending.fact)
       if (item.settled || item.cost != pending.cost) continue
       settle(pending.frame, pending.fact, item)
+    }
+  }
+
+  /**
+   * Makes every frame and fact a run from any of [starts] can reach, whatever its stops: a stop
+   * here or in a run only ever leaves out part of what this reaches.
+   */
+  fun close(starts: Collection<String>) {
+    val pending = ArrayDeque<Int>()
+    val seen = HashSet<Int>()
+    val entered = ArrayDeque<Frame>()
+    val seenFrames = HashSet<Int>()
+    fun reach(fact: Int) {
+      if (seen.add(fact)) pending += fact
+    }
+    fun enter(frame: Frame) {
+      if (seenFrames.add(frame.id)) entered += frame
+    }
+    for (location in starts.sorted()) reach(table.id(ValueState(location, emptyList())))
+    while (pending.isNotEmpty() || entered.isNotEmpty()) {
+      while (pending.isNotEmpty()) {
+        for (move in table.moves(pending.removeFirst())) {
+          if (!allows(move)) continue
+          when (move.kind) {
+            CallMove.ENTER, CallMove.ENTER_FRESH -> enter(frame(move.entry, move.target))
+            CallMove.BLOCK -> {}
+            else -> reach(move.target)
+          }
+        }
+      }
+      complete()
+      while (entered.isNotEmpty()) {
+        val frame = entered.removeFirst()
+        for (out in frame.exits) reach(out.target)
+        for (out in frame.escapes) reach(out.target)
+        for (out in frame.fresh) enter(frames[out.target])
+        for (out in frame.nested) enter(frames[out.target])
+        for (fact in frame.stopped) for (move in table.moves(fact)) if (allows(move) && move.kind == CallMove.FORGET) reach(move.target)
+      }
     }
   }
 
@@ -267,7 +312,7 @@ internal class Summaries(
   }
 }
 
-private val DEBUG = System.getProperty("altitude.summaryDebug") == "true"
+internal val DEBUG = System.getProperty("altitude.summaryDebug") == "true"
 
 internal fun times(a: Long, b: Long): Long = minOf(a * b, PATH_COUNT_CAP)
 
@@ -417,6 +462,65 @@ internal class SummaryRun(private val summaries: Summaries, val root: Set<String
     return out
   }
 
+  /**
+   * The stop terminals [arrival]'s path passes before its last state, as [path] would build it,
+   * worked out from memos along the back-pointers rather than by building the path.
+   */
+  fun stopsBefore(arrival: Arrival, stops: StopMemo): Stops? {
+    val node = arrival.node
+    if (kindOf(node) == UNKNOWN) return stops.beforeNode(node)
+    val frame = summaries.frames[(node and 0xffffffffL).toInt()]
+    if (arrival.fact == frame.start) return stops.beforeNode(node)
+    return Stops.merge(stops.throughNode(node), stops.beforeItem(frame, arrival.fact))
+  }
+
+  /** One root's memo of [Stops] along the back-pointers of its run and the frames it uses. */
+  inner class StopMemo(private val stopKey: (String) -> TerminalKey?) {
+    private val keys = HashMap<String, Any>()
+    private val nodeMemo = HashMap<Long, Any>()
+    private val itemMemo = HashMap<Long, Any>()
+
+    private fun keyAt(fact: Int): TerminalKey? {
+      val location = table.location(fact)
+      return keys.getOrPut(location) { stopKey(location) ?: NONE }.takeUnless { it === NONE } as TerminalKey?
+    }
+
+    private fun factOf(node: Long): Int {
+      val id = (node and 0xffffffffL).toInt()
+      return if (kindOf(node) == UNKNOWN) id else summaries.frames[id].start
+    }
+
+    fun throughNode(node: Long): Stops? = Stops.plus(beforeNode(node), keyAt(factOf(node)))
+
+    fun beforeNode(node: Long): Stops? {
+      nodeMemo[node]?.let { return it.takeUnless { it === NONE } as Stops? }
+      val n = nodes.getValue(node)
+      val out =
+        when (val via = n.via) {
+          null -> null
+          is Move -> throughNode(n.prev)
+          is Out -> Stops.merge(throughNode(n.prev), throughItem(summaries.frames[(n.prev and 0xffffffffL).toInt()], via.from))
+          else -> error("unknown hop $via")
+        }
+      nodeMemo[node] = out ?: NONE
+      return out
+    }
+
+    private fun throughItem(frame: Frame, fact: Int): Stops? = if (fact == frame.start) null else Stops.plus(beforeItem(frame, fact), keyAt(fact))
+
+    fun beforeItem(frame: Frame, fact: Int): Stops? {
+      if (fact == frame.start) return null
+      val memo = (frame.id.toLong() shl 32) or fact.toLong()
+      itemMemo[memo]?.let { return it.takeUnless { it === NONE } as Stops? }
+      val item = frame.items.getValue(fact)
+      var out = throughItem(frame, item.prev)
+      val callee = item.callee
+      if (callee != null) out = Stops.merge(Stops.plus(out, keyAt(callee.start)), throughItem(callee, item.exit!!.from))
+      itemMemo[memo] = out ?: NONE
+      return out
+    }
+  }
+
   class Path(val start: String, val hops: List<FlowFact>)
 
   fun path(arrival: Arrival): Path {
@@ -481,4 +585,37 @@ internal fun replay(program: Program, start: String, hops: List<FlowFact>, held:
 
 object ReplayAccess {
   fun replay(program: Program, start: String, hops: List<FlowFact>): Pair<List<ValueState>, PathCost>? = com.ryanmoelter.altitude.trace.replay(program, start, hops, null)
+}
+
+private val NONE = Any()
+
+/**
+ * The stop terminals a path passes, kept only as far as deciding [Passes] for any terminal needs:
+ * up to two keys of one kind and ref, or [mixed] once two kinds or refs appear.
+ */
+internal class Stops private constructor(val first: TerminalKey, val second: TerminalKey?, val mixed: Boolean) {
+  fun passes(own: TerminalKey): Passes =
+    when {
+      mixed || first.kind != own.kind || first.ref != own.ref -> Passes.STOP
+      first != own || (second != null && second != own) -> Passes.SAME_REF
+      else -> Passes.NOTHING
+    }
+
+  companion object {
+    fun plus(stops: Stops?, key: TerminalKey?): Stops? =
+      when {
+        key == null -> stops
+        stops == null -> Stops(key, null, false)
+        stops.mixed || key == stops.first || key == stops.second || stops.second != null && key.kind == stops.first.kind && key.ref == stops.first.ref -> stops
+        key.kind != stops.first.kind || key.ref != stops.first.ref -> Stops(stops.first, null, true)
+        else -> Stops(stops.first, key, false)
+      }
+
+    fun merge(a: Stops?, b: Stops?): Stops? =
+      when {
+        b == null -> a
+        b.mixed -> b
+        else -> plus(plus(a, b.first), b.second)
+      }
+  }
 }

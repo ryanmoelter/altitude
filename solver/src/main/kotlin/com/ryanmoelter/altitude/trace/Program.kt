@@ -14,6 +14,7 @@ import com.ryanmoelter.altitude.solver.contextOf
 import com.ryanmoelter.altitude.solver.expand
 import com.ryanmoelter.altitude.solver.withDiFlows
 import com.ryanmoelter.altitude.solver.withoutContext
+import java.util.concurrent.ConcurrentHashMap
 
 private val CALLABLE_KINDS = setOf("fun", "ctor", "lambda", "getter", "setter")
 private val CLASS_KINDS = setOf("class", "interface", "object", "enumEntry")
@@ -148,8 +149,8 @@ class Program(val facts: Facts, val derived: Derived) {
   fun cellAt(root: String): CellFact? = cells[original(root)]
 
   // A trace asks these of the same few thousand IDs on every hop.
-  private val originals = HashMap<String, String>()
-  private val contextKeys = HashMap<String, String>()
+  private val originals = ConcurrentHashMap<String, String>()
+  private val contextKeys = ConcurrentHashMap<String, String>()
 
   private fun original(id: String): String = if ('~' in id) originals.getOrPut(id) { withoutContext(id) } else id
 
@@ -207,12 +208,12 @@ class Program(val facts: Facts, val derived: Derived) {
   /** The state [edge] leads to from [state], or null when the path may not take it. */
   fun next(state: ValueState, edge: FlowFact): ValueState? = stepOf(edge).next(state)
 
-  private val steps = HashMap<String, List<Step>>()
+  private val steps = ConcurrentHashMap<String, List<Step>>()
 
   /** The edges that leave [location], each with what a search needs to know about it worked out once. */
   fun steps(location: String): List<Step> = steps.getOrPut(location) { valueEdges[location].orEmpty().map(::Step) }
 
-  private val stepsByEdge = HashMap<FlowFact, Step>()
+  private val stepsByEdge = ConcurrentHashMap<FlowFact, Step>()
 
   private fun stepOf(edge: FlowFact): Step = stepsByEdge.getOrPut(edge) { steps(edge.from).firstOrNull { it.edge == edge } ?: Step(edge) }
 
@@ -419,8 +420,8 @@ class Program(val facts: Facts, val derived: Derived) {
   private val testFiles: Set<String> =
     facts.files.filter { it.sourceSet?.contains("test", ignoreCase = true) == true }.mapTo(HashSet()) { it.path }
 
-  private val staged = HashMap<String, Boolean>()
-  private val stagedLocations = HashMap<String, Boolean>()
+  private val staged = ConcurrentHashMap<String, Boolean>()
+  private val stagedLocations = ConcurrentHashMap<String, Boolean>()
 
   /**
    * Whether the location is in code that production never runs: a test source set, a declaration
@@ -460,7 +461,7 @@ class Program(val facts: Facts, val derived: Derived) {
 
   private val callers: Map<String, String> = expansion.facts.calls.associate { it.id to it.callerDecl }
 
-  private val frames = HashMap<String, String>()
+  private val frames = ConcurrentHashMap<String, String>()
 
   /**
    * The function, lambda or initializer whose run holds the location, with the marks of its copy.
@@ -545,7 +546,7 @@ class Program(val facts: Facts, val derived: Derived) {
   }
 
   /** The entries a return to the result of one of [returned] may pop. */
-  private val returnEntries = HashMap<List<String>, List<String>>()
+  private val returnEntries = ConcurrentHashMap<List<String>, List<String>>()
 
   private fun returnEntriesOf(returned: List<String>): List<String> =
     returnEntries.getOrPut(returned) {

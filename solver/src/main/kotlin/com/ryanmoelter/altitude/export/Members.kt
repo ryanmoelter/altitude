@@ -4,6 +4,7 @@ import com.ryanmoelter.altitude.facts.CellFact
 import com.ryanmoelter.altitude.facts.DeclFact
 import com.ryanmoelter.altitude.solver.withoutContext
 import com.ryanmoelter.altitude.trace.Site
+import java.util.concurrent.ConcurrentHashMap
 
 private val MEMBER_DECL_KINDS = setOf("fun", "ctor", "prop", "enumEntry")
 private val ACCESSOR_KINDS = setOf("getter", "setter")
@@ -48,13 +49,13 @@ class Members(
 ) {
   private val decls = units.decls
   private val drafts = HashMap<String, MemberDraft>()
-  private val structural = HashMap<String, Boolean>()
+  private val structural = ConcurrentHashMap<String, Boolean>()
   private val implicitConstructors: Map<String, String> =
     decls.values.filter { it.kind == "ctor" && "implicit" in it.modifiers && it.owner != null }.associate { it.owner!! to it.sym }
   private val parameters: Map<String, List<DeclFact>> =
     decls.values.filter { it.kind == "param" && it.owner != null }.groupBy { it.owner!! }.mapValues { (_, p) -> p.sortedBy { it.index } }
   private var frozen = false
-  private val cache = HashMap<String, String>()
+  private val cache = ConcurrentHashMap<String, String>()
 
   /** A named class of the node tree: not anonymous, and declared in a file or another such class. */
   fun isStructural(decl: DeclFact): Boolean =

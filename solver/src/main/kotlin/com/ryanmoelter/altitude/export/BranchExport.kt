@@ -14,6 +14,9 @@ import com.ryanmoelter.altitude.trace.Program
 import com.ryanmoelter.altitude.trace.TerminalKey
 import com.ryanmoelter.altitude.trace.Terminals
 import com.ryanmoelter.altitude.trace.valueHopLine
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlinx.serialization.json.JsonPrimitive
 
 const val BRANCHES_FILE = "altitude-branches.json"
@@ -213,6 +216,35 @@ class BranchContext(
     val result = search.search(root.direction, root.locations, terminals, BranchOptions(stops, backwardStates = backwardStates))
     val paths = if (clean) result.paths.filter { it.clean } else result.paths
     return BranchTree(root.direction, root.locations, stops, result.truncated, paths, program)
+  }
+
+  /**
+   * Each root's tree with default stops, in [roots] order. Once the shared summaries are built, trees
+   * are worked out [workers] at a time, each on its own: the trees do not depend on the count.
+   */
+  fun trees(roots: List<BranchRoot>, workers: Int? = null): Sequence<BranchTree> = sequence {
+    val stopsOf = { root: BranchRoot -> defaultStops(root.direction, throughCells = false) }
+    val forward = roots.filter { it.direction == Direction.FORWARD }.map { it.locations }
+    val prepared = search.prepareForward(forward, BranchOptions(defaultStops(Direction.FORWARD, throughCells = false)))
+    val count = workers ?: treeWorkers()
+    if (!prepared || count <= 1) {
+      for (root in roots) yield(tree(root, stopsOf(root)))
+      return@sequence
+    }
+    val pool = Executors.newFixedThreadPool(count) { Thread(null, it, "branch-tree", TREE_STACK_BYTES).apply { isDaemon = true } }
+    try {
+      val pending = ArrayDeque<Future<BranchTree>>()
+      var next = 0
+      while (next < roots.size || pending.isNotEmpty()) {
+        while (next < roots.size && pending.size < 2 * count) {
+          val root = roots[next++]
+          pending += pool.submit(Callable { tree(root, stopsOf(root)) })
+        }
+        yield(pending.removeFirst().get())
+      }
+    } finally {
+      pool.shutdownNow()
+    }
   }
 
   private fun rootLocation(root: BranchRoot): String = root.locations.minOf { withoutContext(it) }
@@ -424,3 +456,16 @@ class BranchContext(
 }
 
 private fun PathCost.out() = CostOut(anyInstanceReads, stagedHops, conflation, derivedHops, length)
+
+/** Deep frame chains recurse once per hop. */
+private const val TREE_STACK_BYTES = 64L shl 20
+
+/** Heap to leave free per tree in flight: about four times what one took on average on a large target. */
+private const val TREE_HEAP_BYTES = 256L shl 20
+
+private fun treeWorkers(): Int {
+  Integer.getInteger("altitude.treeWorkers")?.let { return it }
+  val runtime = Runtime.getRuntime()
+  val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+  return (free / TREE_HEAP_BYTES).toInt().coerceIn(1, runtime.availableProcessors())
+}

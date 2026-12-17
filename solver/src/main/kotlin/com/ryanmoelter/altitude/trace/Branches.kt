@@ -2,6 +2,8 @@ package com.ryanmoelter.altitude.trace
 
 import com.ryanmoelter.altitude.facts.FlowFact
 import com.ryanmoelter.altitude.solver.withoutContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class Direction(val label: String) {
   /** From the root to where its value goes. */
@@ -89,14 +91,33 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
   private val facts by lazy { FactTable(program) }
   private val mainSummaries = HashMap<Terminals, Summaries>()
   private val detourSummaries = HashMap<Pair<Terminals, Set<String>>, Summaries>()
-  var fallbacks = 0
-    private set
-  val debugBlocked = HashMap<TerminalKey, BranchPath>()
+  private val fallbackCount = AtomicInteger()
+  val fallbacks: Int get() = fallbackCount.get()
+  val debugBlocked: MutableMap<TerminalKey, BranchPath> = ConcurrentHashMap()
+
+  /**
+   * Builds the summaries forward searches from [roots] with [options] read, and freezes them, after
+   * which those searches may run on several threads at once. Without summaries it does nothing.
+   */
+  fun prepareForward(roots: Collection<Set<String>>, options: BranchOptions): Boolean {
+    val candidates = forwardCandidates ?: return false
+    val starts = roots.flatMapTo(HashSet()) { it }
+    mainSummaries(candidates).close(starts)
+    detourSummaries(candidates, options).close(starts)
+    facts.frozen = true
+    return true
+  }
+
+  private fun mainSummaries(candidates: Terminals): Summaries =
+    mainSummaries.getOrPut(candidates) { Summaries(facts, null, cleanOnly = false, visit = { candidates.classify(it) != null }) }
+
+  private fun detourSummaries(candidates: Terminals, options: BranchOptions): Summaries =
+    detourSummaries.getOrPut(candidates to options.stops) { Summaries(facts, { isStop(it, candidates, options) }, cleanOnly = true, visit = { candidates.classify(it) != null }) }
 
   private fun forwardBySummaries(root: Set<String>, terminals: Terminals, options: BranchOptions, candidates: Terminals): BranchSearchResult {
     val noted = { location: String -> candidates.classify(location) != null }
-    val main = mainSummaries.getOrPut(candidates) { Summaries(facts, null, cleanOnly = false, visit = noted) }
-    debugBlocked.clear()
+    val main = mainSummaries(candidates)
+    if (DEBUG) debugBlocked.clear()
     val t0 = System.nanoTime()
     val run = SummaryRun(main, root, null).run()
     val t1 = System.nanoTime()
@@ -107,18 +128,21 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
     val blocked = HashSet<TerminalKey>()
     val keyed = byKey(run, terminals, noted, root)
     tKeys = System.nanoTime() - t1
+    val memo = run.StopMemo { location -> if (location in root) null else terminals.classify(location)?.takeIf { it.kind in options.stops } }
     for ((key, arrivals) in keyed) {
       if (key in seen) continue
       for (arrival in arrivals) {
         nPaths++
-        val path = summarizedPath(key, run, arrival, arrivals, detour = false)
-        when (passes(path.states, root, key, terminals, options)) {
-          Passes.NOTHING -> paths += path
+        val passes = run.stopsBefore(arrival, memo)?.passes(key) ?: Passes.NOTHING
+        if (DEBUG) {
+          val path = summarizedPath(key, run, arrival, arrivals, detour = false)
+          check(passes == passes(path.states, root, key, terminals, options)) { "stops along the back-pointers disagree with the path to $key" }
+          if (passes == Passes.STOP) debugBlocked[key] = path
+        }
+        when (passes) {
+          Passes.NOTHING -> paths += summarizedPath(key, run, arrival, arrivals, detour = false)
           Passes.SAME_REF -> continue
-          Passes.STOP -> {
-            blocked += key
-            if (System.getProperty("altitude.summaryDebug") == "true") debugBlocked[key] = path
-          }
+          Passes.STOP -> blocked += key
         }
         break
       }
@@ -126,12 +150,11 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
     val t2 = System.nanoTime()
     var detourNodes = 0
     if (blocked.isNotEmpty()) {
-      val superset = { location: String -> isStop(location, candidates, options) }
-      val shared = detourSummaries.getOrPut(candidates to options.stops) { Summaries(facts, superset, cleanOnly = true, visit = noted) }
+      val shared = detourSummaries(candidates, options)
       val detour = SummaryRun(shared, root) { isStop(it, terminals, options) }.run()
       detourNodes = detour.nodes.size
       if (detour.needsFallback) {
-        fallbacks++
+        fallbackCount.incrementAndGet()
         val old = ValueSearch(program, options.forwardSteps).run(root, ValueGoal.Everything, stop = { isStop(it, terminals, options) }, cleanOnly = true)
         for (state in old.settled) {
           val key = terminals.classify(state.location)?.takeIf { it in blocked } ?: continue
@@ -247,13 +270,6 @@ class BranchSearch(private val program: Program, private val forwardCandidates: 
   }
 
   private fun isStop(location: String, terminals: Terminals, options: BranchOptions): Boolean = terminals.classify(location)?.let { it.kind in options.stops } == true
-
-  private enum class Passes {
-    NOTHING,
-    /** Another terminal of the same kind and [TerminalKey.ref]: the path reaches [own] from inside that one, so it ends there instead. */
-    SAME_REF,
-    STOP,
-  }
 
   private fun passes(states: List<ValueState>, start: Set<String>, own: TerminalKey, terminals: Terminals, options: BranchOptions): Passes {
     var out = Passes.NOTHING
@@ -462,4 +478,11 @@ class BranchTree(
     /** A node that is several kinds of point takes the first. */
     val POINT_KINDS = listOf("root", "terminal", "branch", "merge", "join", "split")
   }
+}
+
+internal enum class Passes {
+  NOTHING,
+  /** Another terminal of the same kind and [TerminalKey.ref]: the path reaches its own terminal from inside that one, so it ends there instead. */
+  SAME_REF,
+  STOP,
 }

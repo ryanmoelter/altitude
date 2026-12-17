@@ -851,8 +851,9 @@ class Exporter(
     try {
       withHops = BranchVariant(withHops = true)
       withoutHops = BranchVariant(withHops = false)
-      for ((i, root) in context.roots(golden).withIndex()) {
-        val tree = context.tree(root, defaultStops(root.direction, throughCells = false))
+      val roots = context.roots(golden)
+      for ((i, tree) in context.trees(roots).withIndex()) {
+        val root = roots[i]
         val key = "${root.direction.label}.${root.kind}"
         counts.merge("trees.$key", 1, Int::plus)
         if (tree.truncated) counts.merge("truncated.$key", 1, Int::plus)
